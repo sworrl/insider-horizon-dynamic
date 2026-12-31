@@ -25,6 +25,8 @@ public sealed partial class TrayController : IDisposable
     private const uint NIF_MESSAGE = 0x00000001;
     private const uint NIF_ICON = 0x00000002;
     private const uint NIF_TIP = 0x00000004;
+    private const uint NIF_INFO = 0x00000010;
+    private const uint NIIF_INFO = 0x00000001;
 
     private const uint MF_STRING = 0x00000000;
     private const uint MF_GRAYED = 0x00000001;
@@ -44,6 +46,7 @@ public sealed partial class TrayController : IDisposable
     private const int CMD_TOGGLE_LOCK_DARK = 1004;
     private const int CMD_TOGGLE_SYNC_ACCENT = 1005;
     private const int CMD_TOGGLE_KEEP_TASKBAR = 1006;
+    private const int CMD_TOGGLE_TOASTS = 1007;
     private const int CMD_MODE_AUTO = 1010;
     private const int CMD_MODE_FIXED = 1011;
     private const int CMD_REFRESH_LIVE = 1020;
@@ -194,6 +197,21 @@ public sealed partial class TrayController : IDisposable
         }
     }
 
+    public unsafe void ShowBalloon(string title, string body)
+    {
+        if (_disposed) return;
+        NOTIFYICONDATAW nid = default;
+        nid.cbSize = (uint)sizeof(NOTIFYICONDATAW);
+        nid.hWnd = _hwndSource.Handle;
+        nid.uID = 1;
+        nid.uFlags = NIF_INFO | NIF_TIP;
+        nid.dwInfoFlags = NIIF_INFO;
+        WriteTip(nid.szTip, 128, _currentTip);
+        WriteTip(nid.szInfoTitle, 64, title);
+        WriteTip(nid.szInfo, 256, body);
+        _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+
     private unsafe void AddOrModifyIcon(uint message, ActiveHorizonState state)
     {
         string tip = $"Insider Horizon: {state.EffectiveRecipe.DisplayName} ({state.EffectiveAccentHex})";
@@ -286,6 +304,7 @@ public sealed partial class TrayController : IDisposable
             AppendMenuW(root, CheckedFlag(s.LockDarkMode), CMD_TOGGLE_LOCK_DARK, "Lock Dark Mode");
             AppendMenuW(root, CheckedFlag(s.SyncAccentColor), CMD_TOGGLE_SYNC_ACCENT, "Auto-Sync Windows Accent Color");
             AppendMenuW(root, CheckedFlag(s.KeepAccentedTaskbarInDaylight), CMD_TOGGLE_KEEP_TASKBAR, "Keep Taskbar Accented in Daylight");
+            AppendMenuW(root, CheckedFlag(s.WindowsToastsEnabled), CMD_TOGGLE_TOASTS, "Native Windows 11 Toast Notifications");
 
             (AccentStyle Style, string Label)[] accentOptions =
             [
@@ -375,6 +394,10 @@ public sealed partial class TrayController : IDisposable
                 _service.Settings.KeepAccentedTaskbarInDaylight = !_service.Settings.KeepAccentedTaskbarInDaylight;
                 _service.Settings.Save();
                 AppLog.FireAndForget(_service.ApplyLiveAsync(force: true, animateTransition: false), "Tray.ToggleKeepTaskbar");
+                break;
+            case CMD_TOGGLE_TOASTS:
+                _service.Settings.WindowsToastsEnabled = !_service.Settings.WindowsToastsEnabled;
+                _service.Settings.Save();
                 break;
             case CMD_MODE_AUTO:
                 _service.Settings.ScheduleMode = ScheduleMode.AutoSolar;

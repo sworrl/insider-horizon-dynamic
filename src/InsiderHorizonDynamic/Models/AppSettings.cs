@@ -42,6 +42,7 @@ public sealed class AppSettings
     public AccentStyle AccentStyle { get; set; } = AccentStyle.AutoAdaptive;
     public bool ApplyAccentToTaskbarAndTitlebars { get; set; } = true;
     public bool KeepAccentedTaskbarInDaylight { get; set; } = true;
+    public bool WindowsToastsEnabled { get; set; } = true;
 
     public static string DataDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InsiderHorizonDynamic");

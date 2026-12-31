@@ -194,6 +194,28 @@ public partial class EngineTests
     }
 
     [Fact]
+    public void ToastXml_EscapesReservedCharsAndBuildsFullPayload()
+    {
+        Assert.Equal("A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos;", WindowsToastService.XmlEscape("A & B <C> \"D\" 'E'"));
+
+        var req = ToastRequest.Info("Dusk Crossfade Complete", "Sunset & Night <active>")
+            .WithAttribution("Insider Horizon Dynamic")
+            .WithAction("Resume Live", "resume_live")
+            .WithAction("Open Control Panel", "open")
+            .WithSilent(true);
+
+        string xml = WindowsToastService.BuildToastXml(req, @"C:\Users\Test\toast-icon.png");
+        Assert.Contains("template=\"ToastGeneric\"", xml, StringComparison.Ordinal);
+        Assert.Contains("src=\"file:///C:/Users/Test/toast-icon.png\"", xml, StringComparison.Ordinal);
+        Assert.Contains("<text>Dusk Crossfade Complete</text>", xml, StringComparison.Ordinal);
+        Assert.Contains("<text>Sunset &amp; Night &lt;active&gt;</text>", xml, StringComparison.Ordinal);
+        Assert.Contains("<text placement=\"attribution\">Insider Horizon Dynamic</text>", xml, StringComparison.Ordinal);
+        Assert.Contains("<action content=\"Resume Live\" arguments=\"resume_live\" activationType=\"foreground\"/>", xml, StringComparison.Ordinal);
+        Assert.Contains("<action content=\"Open Control Panel\" arguments=\"open\" activationType=\"foreground\"/>", xml, StringComparison.Ordinal);
+        Assert.Contains("<audio silent=\"true\"/>", xml, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AppSettings_RoundTripAndCorruptFallback_WorkCleanly()
     {
         string tmp = Path.Combine(Path.GetTempPath(), $"ihd_test_{Guid.NewGuid():N}.json");

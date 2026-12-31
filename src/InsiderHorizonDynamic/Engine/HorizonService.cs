@@ -24,6 +24,7 @@ public sealed class HorizonService : IDisposable
 
     public event Action<ActiveHorizonState>? StateChanged;
     public event Action<string>? StatusMessage;
+    public event Action<ToastRequest>? ToastRequested;
 
     private readonly DispatcherTimer _timer;
     private readonly SemaphoreSlim _applyLock = new(1, 1);
@@ -261,6 +262,19 @@ public sealed class HorizonService : IDisposable
             else if (!cts.Token.IsCancellationRequested)
             {
                 StatusMessage?.Invoke("Dusk crossfade complete · Click 'Resume Live' anytime to return to current sun time");
+                if (Settings.WindowsToastsEnabled)
+                {
+                    ToastRequested?.Invoke(
+                        ToastRequest.Info(
+                            "Dusk Crossfade Complete",
+                            "Desktop is holding at Deep Night. Click Resume Live anytime to return to live sun time.")
+                        .WithAttribution(WindowsToastService.AppDisplayName)
+                        .WithAction("Resume Live", "resume_live")
+                        .WithAction("Open Control Panel", "open")
+                        .WithTag("dusk-demo")
+                        .WithGroup("ihd")
+                        .WithSilent(true));
+                }
             }
         }
         catch (OperationCanceledException)

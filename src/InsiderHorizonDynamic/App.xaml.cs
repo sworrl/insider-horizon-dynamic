@@ -24,7 +24,9 @@ public partial class App : Application, IDisposable
     private CancellationTokenSource? _ipcCts;
     private HorizonService? _service;
     private TrayController? _tray;
+    private WindowsToastService? _toasts;
     private MainWindow? _window;
+    private bool _disposed;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -51,7 +53,7 @@ public partial class App : Application, IDisposable
         }
     }
 
-    private static string GetAppVersion()
+    public static string GetAppVersion()
     {
         var infoAttr = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();
         string raw = infoAttr?.InformationalVersion ?? typeof(App).Assembly.GetName().Version?.ToString() ?? "0.0.0";
@@ -66,6 +68,22 @@ public partial class App : Application, IDisposable
             _ = AttachConsole(ATTACH_PARENT_PROCESS);
             Console.WriteLine($"{GetAppVersion()} (.NET {Environment.Version})");
             Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Contains("--test-toast", StringComparer.OrdinalIgnoreCase))
+        {
+            _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            var req = ToastRequest.Info(
+                    "Insider Horizon Dynamic Ready",
+                    "Native Windows 11 WinRT toast notifications are active.")
+                .WithAttribution(WindowsToastService.AppDisplayName)
+                .WithAction("Open Control Panel", "open")
+                .WithTag("test-toast")
+                .WithGroup("ihd");
+            bool ok = WindowsToastService.SendSync(req, out string? err);
+            Console.WriteLine(ok ? "TOAST_TEST=OK" : $"TOAST_TEST=FAIL {err}");
+            Shutdown(ok ? 0 : 1);
             return;
         }
 
@@ -111,6 +129,8 @@ public partial class App : Application, IDisposable
             return;
         }
 
+        WindowsToastService.RegisterProcessAumid();
+
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
         _ipcCts = new CancellationTokenSource();
         StartShowWindowListener(_ipcCts.Token);
@@ -118,11 +138,38 @@ public partial class App : Application, IDisposable
         var loadedSettings = AppSettings.Load();
         _service = new HorizonService(loadedSettings);
         _tray = new TrayController(_service, ShowControlWindow, ExitCompletely);
+        _toasts = new WindowsToastService(
+            onActivate: arg => Dispatcher.BeginInvoke(() => HandleToastActivation(arg)),
+            onFallback: (title, body) => Dispatcher.BeginInvoke(() => _tray?.ShowBalloon(title, body)));
+        _service.ToastRequested += req => _toasts?.Send(req);
         _service.Start();
 
         bool startInTray = e.Args.Contains("--tray", StringComparer.OrdinalIgnoreCase);
         if (!startInTray)
             ShowControlWindow();
+    }
+
+    private void HandleToastActivation(string argument)
+    {
+        if (_service is null) return;
+        switch (argument)
+        {
+            case "resume_live":
+                if (_service.Settings.ScheduleMode == ScheduleMode.ManualPhase)
+                {
+                    _service.Settings.ScheduleMode = ScheduleMode.AutoSolar;
+                    _service.Settings.Save();
+                }
+                AppLog.FireAndForget(_service.ApplyLiveAsync(force: true, animateTransition: true), "Toast.ResumeLive");
+                ShowControlWindow();
+                break;
+            case "dusk_fade":
+                AppLog.FireAndForget(_service.PlayDuskDesktopCrossfadeAsync(returnToLiveAfter: false), "Toast.DuskFade");
+                break;
+            default:
+                ShowControlWindow();
+                break;
+        }
     }
 
     private async Task RunApplyOnceAndExitAsync()
@@ -162,7 +209,7 @@ public partial class App : Application, IDisposable
         if (_service is null) return;
         if (_window is null)
         {
-            _window = new MainWindow(_service);
+            _window = new MainWindow(_service, SendToast);
             _window.Closed += (_, _) => _window = null;
         }
         if (!_window.IsVisible)
@@ -175,7 +222,11 @@ public partial class App : Application, IDisposable
         _window.Focus();
     }
 
-    private bool _disposed;
+    private void SendToast(ToastRequest request)
+    {
+        if (_service?.Settings.WindowsToastsEnabled == true)
+            _toasts?.Send(request);
+    }
 
     protected override void OnExit(ExitEventArgs e)
     {
@@ -189,6 +240,7 @@ public partial class App : Application, IDisposable
         _disposed = true;
         _ipcCts?.Cancel();
         _window?.ForceClose();
+        _toasts?.Dispose();
         _tray?.Dispose();
         _service?.Dispose();
         _showEvent?.Dispose();

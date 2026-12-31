@@ -1,6 +1,6 @@
 param(
-    [string]$Version = "1.3.1",
-    [string]$Notes = "Insider Horizon Dynamic v1.3.1: Compacts scene buffers (byte cloud masks, sparse star pixels, cropped ribbon arrays, pooled scratch buffers), defaults to native monitor resolution scaling, adds daily solar event caching, adapts idle timer cadence to 60s outside twilight, and compacts/trims process working set when idle in the tray.",
+    [string]$Version = "1.4.0",
+    [string]$Notes = "Insider Horizon Dynamic v1.4.0: Adopts Gantry's frameless obsidian custom window UI and native Windows 11 WinRT toast notification stack (zero CsWinRT bloat, ToastGeneric XML, AUMID registry, interactive action callbacks, and Win32 tray balloon fallback).",
     [switch]$PublishGitHub
 )
 
