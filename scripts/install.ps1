@@ -2,7 +2,8 @@ param(
     [switch]$NoAutostart,
     [switch]$NoLaunch,
     [switch]$ExportThemes,
-    [switch]$SkipLauncher
+    [switch]$SkipLauncher,
+    [switch]$SelfContained
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,11 +19,16 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 Get-Process -Name 'InsiderHorizonDynamic', 'insider-horizon-launcher' -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300
 
-Write-Host "Building single-file InsiderHorizonDynamic.exe (Release, net8.0-windows + LatestMajor roll-forward for .NET 8/9/10/11)..."
+if ($SelfContained) {
+    Write-Host "Building self-contained single-file InsiderHorizonDynamic.exe (Release, net10.0-windows)..."
+} else {
+    Write-Host "Building framework-dependent single-file InsiderHorizonDynamic.exe (Release, net10.0-windows + LatestMajor roll-forward for .NET 10/11)..."
+}
 $StageDir = Join-Path $env:TEMP ("ihd_stage_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 try {
-    dotnet publish $ProjPath -f net8.0-windows -c Release -r win-x64 --no-self-contained `
+    $scArg = if ($SelfContained) { '--self-contained' } else { '--no-self-contained' }
+    dotnet publish $ProjPath -f net10.0-windows -c Release -r win-x64 $scArg `
         -p:PublishSingleFile=true `
         -p:IncludeNativeLibrariesForSelfExtract=true `
         -p:DebugType=none `

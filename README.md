@@ -66,7 +66,8 @@ $env:GANTRY_REPO="sworrl/insider-horizon-dynamic"; irm https://raw.githubusercon
 ### Prerequisites
 
 - Windows 11 (x64)
-- .NET Desktop Runtime (`8.0`, `9.0`, `10.0`, or `11.0`; project multi-targets `net11.0-windows;net10.0-windows;net8.0-windows` with `RollForward=LatestMajor`, so the single-file binary runs automatically on the newest installed .NET Desktop runtime)
+- For the compact framework-dependent build (~475 KB): .NET 10 LTS or .NET 11 Desktop Runtime (Windows 11 does not ship .NET by default; project targets `net10.0-windows;net11.0-windows` with `RollForward=LatestMajor`, and the apphost prompts to install the runtime if missing)
+- For zero prerequisites: download the self-contained release zip (`InsiderHorizonDynamic-v1.2.0-win64-self-contained.zip`) or pass `-SelfContained` to `scripts\install.ps1`
 - Rust stable toolchain (`1.80+`, only needed when building `launcher/` from source)
 
 Microsoft's two free official Store themes (`Windows Insider Horizon Theme, daylight` [`9MZCR966GB9J`] and `Windows Insider Horizon Theme, nighttime` [`9NT4725Q8N9H`]) are **auto-installed** via `winget --source msstore` and unpacked directly from their `.deskthemepack` CAB archives into `%LOCALAPPDATA%\InsiderHorizonDynamic\source\` (with a fallback that opens both Microsoft Store pages if `winget` is unavailable). Microsoft's original wallpaper images are not redistributed in this repository.
