@@ -1,0 +1,8 @@
+bin/
+obj/
+.vs/
+*.user
+assets/source/*.jpg
+assets/source/*.png
+assets/verify/
+assets/rendered/
