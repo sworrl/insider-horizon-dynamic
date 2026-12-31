@@ -42,14 +42,27 @@ if (-not $SkipLauncher -and (Test-Path $LauncherManifest)) {
     Copy-Item (Join-Path $RepoRoot 'launcher\target\release\insider-horizon-launcher.exe') $LauncherDest -Force
 }
 
-# Copy original 5K Horizon masters if present in repo (optional; auto-discovered from Windows Themes otherwise)
-$RepoSource = Join-Path $RepoRoot 'assets\source'
-if (Test-Path $RepoSource) {
-    New-Item -ItemType Directory -Force -Path $SourceDest | Out-Null
-    Copy-Item (Join-Path $RepoSource '*.jpg') $SourceDest -Force -ErrorAction SilentlyContinue
+# Ensure official Microsoft Store Windows Insider Horizon themes (daylight + nighttime) are installed
+Write-Host "Checking official Microsoft Store Windows Insider Horizon themes..."
+$storeThemes = @(
+    @{ Pkg = 'Microsoft.WindowsInsiderHorizonThemedaylight';  Id = '9MZCR966GB9J'; Name = 'Windows Insider Horizon Theme, daylight' }
+    @{ Pkg = 'Microsoft.WindowsInsiderHorizonThemenighttime'; Id = '9NT4725Q8N9H'; Name = 'Windows Insider Horizon Theme, nighttime' }
+)
+foreach ($st in $storeThemes) {
+    $found = Get-AppxPackage -Name $st.Pkg -ErrorAction SilentlyContinue
+    if (-not $found) {
+        Write-Host "Installing $($st.Name) ($($st.Id)) from Microsoft Store via winget..."
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & winget install --id $st.Id --source msstore --accept-source-agreements --accept-package-agreements --silent
+        $ErrorActionPreference = $prevEap
+    }
 }
 
 $ExePath = Join-Path $InstallDir 'InsiderHorizonDynamic.exe'
+
+# Extract and cache 5K masters directly from installed Store packages (.deskthemepack)
+Start-Process -FilePath $ExePath -ArgumentList '--install-themes' -Wait
 
 # Create Start Menu shortcuts for both Insider Horizon Dynamic and Gantry Launcher
 $StartMenuDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'

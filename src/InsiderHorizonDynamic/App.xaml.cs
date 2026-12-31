@@ -61,8 +61,17 @@ public partial class App : System.Windows.Application
 
         if (e.Args.Contains("--version", StringComparer.OrdinalIgnoreCase) || e.Args.Contains("-V"))
         {
-            Console.WriteLine("1.0.0");
+            Console.WriteLine("1.1.0");
             Shutdown(0);
+            return;
+        }
+
+        if (e.Args.Contains("--install-themes", StringComparer.OrdinalIgnoreCase))
+        {
+            var (okD, okN, summary) = StoreThemeInstaller.EnsureInstalledAndExtracted(allowNetworkInstall: true, Console.WriteLine);
+            Console.WriteLine(summary);
+            if (!okD || !okN) StoreThemeInstaller.OpenMicrosoftStoreFallback(!okD, !okN);
+            Shutdown(okD && okN ? 0 : 1);
             return;
         }
 

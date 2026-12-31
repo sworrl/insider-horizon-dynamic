@@ -55,7 +55,7 @@ Includes a native Rust **Gantry Launcher** (`insider-horizon-launcher.exe`, buil
 
 ## One-Line Install (via Gantry)
 
-Installs both `insider-horizon-launcher.exe` and single-file `InsiderHorizonDynamic.exe` into `%LOCALAPPDATA%\Programs\insider-horizon-dynamic` with SHA-256 verification against the latest [GitHub Release](https://github.com/sworrl/insider-horizon-dynamic/releases/latest):
+Installs both `insider-horizon-launcher.exe` and single-file `InsiderHorizonDynamic.exe` into `%LOCALAPPDATA%\Programs\insider-horizon-dynamic` with SHA-256 verification against the latest [GitHub Release](https://github.com/sworrl/insider-horizon-dynamic/releases/latest). On first launch, the app automatically installs both free official Microsoft Store Insider Horizon themes (`9MZCR966GB9J` daylight and `9NT4725Q8N9H` nighttime) via `winget --source msstore` if missing and extracts their 5K masters directly from `.deskthemepack`:
 
 ```powershell
 $env:GANTRY_REPO="sworrl/insider-horizon-dynamic"; irm https://raw.githubusercontent.com/sworrl/Gantry/main/scripts/install.ps1 | iex
@@ -68,11 +68,8 @@ $env:GANTRY_REPO="sworrl/insider-horizon-dynamic"; irm https://raw.githubusercon
 - Windows 11 (x64)
 - .NET 8 Desktop Runtime (`Microsoft.WindowsDesktop.App 8.0`)
 - Rust stable toolchain (`1.80+`, only needed when building `launcher/` from source)
-- Official free Microsoft Store themes installed locally:
-  - `Windows Insider Horizon Theme, daylight`
-  - `Windows Insider Horizon Theme, nighttime`
 
-The app auto-discovers both 5000x2813 source masters from `%LOCALAPPDATA%\Microsoft\Windows\Themes\` and caches working copies under `%LOCALAPPDATA%\InsiderHorizonDynamic\source\`. Microsoft's original wallpaper images are not redistributed in this repository.
+Microsoft's two free official Store themes (`Windows Insider Horizon Theme, daylight` [`9MZCR966GB9J`] and `Windows Insider Horizon Theme, nighttime` [`9NT4725Q8N9H`]) are **auto-installed** via `winget --source msstore` and unpacked directly from their `.deskthemepack` CAB archives into `%LOCALAPPDATA%\InsiderHorizonDynamic\source\` (with a fallback that opens both Microsoft Store pages if `winget` is unavailable). Microsoft's original wallpaper images are not redistributed in this repository.
 
 ### Clone, Build, and Install (PowerShell)
 
@@ -208,6 +205,7 @@ Settings are stored at `%LOCALAPPDATA%\InsiderHorizonDynamic\settings.json`.
 | --- | --- |
 | *(none)* | Starts the app (or focuses the already-running single instance) and opens the Control Panel |
 | `--tray` | Starts minimized in the Windows System Tray (used by autostart) |
+| `--install-themes` | Auto-installs missing Microsoft Store Horizon themes (`9MZCR966GB9J`, `9NT4725Q8N9H`) via `winget` and extracts both 5K masters from `.deskthemepack` |
 | `--apply-once` | Computes the current solar phase, applies wallpaper/accent/mode once, and exits |
 | `--export-themes` | Renders and exports standalone 5K Daylight, Sunset, and Nighttime `.theme` files and exits |
 | `--render-verify --out <dir>` | Generates 10-phase preset contact sheets, 5K sample renders, and timing/auto-accent logs |
@@ -238,6 +236,7 @@ src/InsiderHorizonDynamic/
   Engine/
     SolarCalculator.cs                    # Offline NOAA solar elevation, azimuth, and day-event solver
     HorizonRenderer.cs                    # 5K multithreaded sky/cloud/star/ribbon compositor + TPDF dither
+    StoreThemeInstaller.cs                # Auto-installs official Store themes via winget & expands .deskthemepack
     AccentColorExtractor.cs               # Live 36-bin perceptual HSL wallpaper accent extractor
     HorizonService.cs                     # Twilight crossfade scheduler, A/B slot manager, and dusk demo
     WindowsThemeSync.cs                   # IDesktopWallpaper COM, 32-byte AccentPalette, DWM, backup/restore

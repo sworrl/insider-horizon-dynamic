@@ -1,6 +1,6 @@
 param(
-    [string]$Version = "1.0.0",
-    [string]$Notes = "Insider Horizon Dynamic v1.0.0: 5K OLED 10-phase solar renderer, Apple-style dusk/dawn micro-crossfades, live Windows 11 auto-accent syncing, and Gantry SHA-256 launcher/updater.",
+    [string]$Version = "1.1.0",
+    [string]$Notes = "Insider Horizon Dynamic v1.1.0: automatic Microsoft Store installer & .deskthemepack 5K extractor for both official Insider Horizon themes (9MZCR966GB9J / 9NT4725Q8N9H), Apple-style dusk/dawn micro-crossfades, live Windows 11 auto-accent syncing, and Gantry SHA-256 launcher/updater.",
     [switch]$PublishGitHub
 )
 

@@ -46,47 +46,15 @@ public sealed class HorizonRenderer
                 return (d, n);
         }
 
-        // Auto-discover from installed Microsoft Store Windows Insider Horizon themes
-        string themesRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Microsoft", "Windows", "Themes");
+        // Auto-discover from Windows Themes, installed Store Appx .deskthemepack, or auto-install via winget msstore
+        var (okDay, okNight, summary) = StoreThemeInstaller.EnsureInstalledAndExtracted(allowNetworkInstall: true);
+        if (okDay && okNight && File.Exists(StoreThemeInstaller.CachedDayPath) && File.Exists(StoreThemeInstaller.CachedNightPath))
+            return (StoreThemeInstaller.CachedDayPath, StoreThemeInstaller.CachedNightPath);
 
-        string? foundDay = null;
-        string? foundNight = null;
-        if (Directory.Exists(themesRoot))
-        {
-            foreach (var themeFile in Directory.EnumerateFiles(themesRoot, "*.theme", SearchOption.AllDirectories))
-            {
-                try
-                {
-                    var text = File.ReadAllText(themeFile);
-                    bool isDay = text.Contains("Windows Insider Horizon Theme, daylight", StringComparison.OrdinalIgnoreCase);
-                    bool isNight = text.Contains("Windows Insider Horizon Theme, nighttime", StringComparison.OrdinalIgnoreCase);
-                    if (!isDay && !isNight) continue;
-
-                    var wp = Path.Combine(Path.GetDirectoryName(themeFile)!, "DesktopBackground", "01.jpg");
-                    if (!File.Exists(wp)) continue;
-                    if (isDay) foundDay ??= wp;
-                    if (isNight) foundNight ??= wp;
-                }
-                catch { }
-            }
-        }
-
-        if (foundDay is not null && foundNight is not null)
-        {
-            // Cache copies inside LocalAppData\InsiderHorizonDynamic\source so they're always fast and safe
-            var cacheSource = Path.Combine(AppSettings.DataDir, "source");
-            Directory.CreateDirectory(cacheSource);
-            var dOut = Path.Combine(cacheSource, "horizon_day_orig.jpg");
-            var nOut = Path.Combine(cacheSource, "horizon_night_orig.jpg");
-            if (!File.Exists(dOut)) File.Copy(foundDay, dOut, true);
-            if (!File.Exists(nOut)) File.Copy(foundNight, nOut, true);
-            return (dOut, nOut);
-        }
-
+        StoreThemeInstaller.OpenMicrosoftStoreFallback(!okDay, !okNight);
         throw new FileNotFoundException(
-            "Could not find Windows Insider Horizon daylight and nighttime source images in assets\\source or Windows Themes.");
+            $"Could not auto-install or locate both official Microsoft Store Insider Horizon themes ({summary}). " +
+            $"Microsoft Store pages were opened (Daylight: {StoreThemeInstaller.DaylightStoreId}, Nighttime: {StoreThemeInstaller.NighttimeStoreId}).");
     }
 
     public HorizonSceneData GetFullScene()

@@ -25,8 +25,8 @@ fn main() {
     let rc = format!(
         r#"1 ICON "{ico_rc}"
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -39,11 +39,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "sworrl\0"
       VALUE "FileDescription", "Gantry Launcher and SHA-256 Auto-Updater for Insider Horizon Dynamic\0"
-      VALUE "FileVersion", "1.0.0\0"
+      VALUE "FileVersion", "1.1.0\0"
       VALUE "InternalName", "insider-horizon-launcher.exe\0"
       VALUE "OriginalFilename", "insider-horizon-launcher.exe\0"
       VALUE "ProductName", "Gantry Launcher for Insider Horizon Dynamic\0"
-      VALUE "ProductVersion", "1.0.0\0"
+      VALUE "ProductVersion", "1.1.0\0"
     END
   END
   BLOCK "VarFileInfo"

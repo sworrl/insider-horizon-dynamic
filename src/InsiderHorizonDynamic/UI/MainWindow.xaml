@@ -488,6 +488,7 @@
                     <Border Style="{StaticResource CardStyle}">
                         <StackPanel>
                             <TextBlock Text="Windows Theme Utilities" FontWeight="SemiBold" FontSize="13.5" Margin="0,0,0,8"/>
+                            <Button Content="Install / Refresh Microsoft Store Horizon Themes" Style="{StaticResource SecondaryButton}" Margin="0,0,0,8" Click="OnInstallStoreThemesClick"/>
                             <UniformGrid Columns="2" Margin="0,0,0,2">
                                 <Button Content="Export .theme Pack" Style="{StaticResource SecondaryButton}" Margin="0,0,6,0" Click="OnExportThemesClick"/>
                                 <Button Content="Restore Original" Style="{StaticResource SecondaryButton}" Margin="6,0,0,0" Click="OnRestoreOriginalClick"/>

@@ -715,6 +715,15 @@ public partial class MainWindow : Window
         await _service.ApplyLiveAsync(force: true, animateTransition: false);
     }
 
+    private async void OnInstallStoreThemesClick(object sender, RoutedEventArgs e)
+    {
+        StatusFooter.Text = "Checking and installing official Microsoft Store Horizon themes via winget...";
+        var (okD, okN, summary) = await Task.Run(() => StoreThemeInstaller.EnsureInstalledAndExtracted(allowNetworkInstall: true));
+        if (!okD || !okN)
+            StoreThemeInstaller.OpenMicrosoftStoreFallback(!okD, !okN);
+        StatusFooter.Text = summary;
+    }
+
     private async void OnExportThemesClick(object sender, RoutedEventArgs e)
     {
         StatusFooter.Text = "Exporting 5K enhanced Windows .theme files...";
