@@ -11,31 +11,32 @@ public static class ThemeExporter
 {
     public static List<string> ExportWindowsThemes(HorizonRenderer renderer, AppSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(renderer);
+        ArgumentNullException.ThrowIfNull(settings);
+
         string themesRoot = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Microsoft", "Windows", "Themes", "InsiderHorizonEnhanced");
         string wpDir = Path.Combine(themesRoot, "DesktopBackground");
         Directory.CreateDirectory(wpDir);
 
-        var targets = new[]
-        {
-            (Phase: SolarPhaseId.Daylight,  FileBase: "Insider Horizon Enhanced - Daylight",  Display: "Insider Horizon Enhanced - Daylight"),
-            (Phase: SolarPhaseId.Sunset,    FileBase: "Insider Horizon Enhanced - Sunset",    Display: "Insider Horizon Enhanced - Sunset"),
-            (Phase: SolarPhaseId.DeepNight, FileBase: "Insider Horizon Enhanced - Nighttime", Display: "Insider Horizon Enhanced - Nighttime")
-        };
+        (SolarPhaseId Phase, string FileBase, string Display)[] targets =
+        [
+            (SolarPhaseId.Daylight,  "Insider Horizon Enhanced - Daylight",  "Insider Horizon Enhanced - Daylight"),
+            (SolarPhaseId.Sunset,    "Insider Horizon Enhanced - Sunset",    "Insider Horizon Enhanced - Sunset"),
+            (SolarPhaseId.DeepNight, "Insider Horizon Enhanced - Nighttime", "Insider Horizon Enhanced - Nighttime")
+        ];
 
-        var created = new List<string>();
+        var created = new List<string>(targets.Length);
         foreach (var t in targets)
         {
             var recipe = SolarPhaseCatalog.Get(t.Phase);
             string imgName = $"{recipe.Key}.png";
             string imgPath = Path.Combine(wpDir, imgName);
-            string adaptiveHex;
-            using (var res = renderer.RenderBitmap(recipe, settings, preview: false))
-            {
-                adaptiveHex = AccentColorExtractor.ExtractAdaptiveAccentHex(res);
-                HorizonRenderer.SavePng(res, imgPath);
-            }
+
+            var frame = renderer.RenderFrame(recipe, settings, preview: false);
+            string adaptiveHex = AccentColorExtractor.ExtractAdaptiveAccentHex(frame);
+            HorizonRenderer.SavePng(frame, imgPath);
 
             string hex = settings.AccentStyle switch
             {

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using InsiderHorizonDynamic.Engine;
 
 namespace InsiderHorizonDynamic.Models;
 
@@ -13,7 +14,7 @@ public sealed class AppSettings
     public double Latitude { get; set; } = 40.7128;
     public double Longitude { get; set; } = -74.0060;
     public string LocationLabel { get; set; } = "Auto / Eastern US";
-    public bool LocationInitialized { get; set; } = false;
+    public bool LocationInitialized { get; set; }
 
     // Fixed schedule hours (local time)
     public double FixedSunriseHour { get; set; } = 7.0;
@@ -33,7 +34,7 @@ public sealed class AppSettings
     public bool AnimatedPhaseTransitions { get; set; } = true;  // smooth multi-step fade on manual jump / wake
 
     // Windows 11 sync options
-    public bool LockDarkMode { get; set; } = false;
+    public bool LockDarkMode { get; set; }
     public bool SyncAppsTheme { get; set; } = true;
     public bool SyncSystemTheme { get; set; } = true;
     public bool SyncAccentColor { get; set; } = true;
@@ -49,35 +50,61 @@ public sealed class AppSettings
     public static string ActiveWallpaperPath => Path.Combine(DataDir, "active_horizon.png");
     public static string BackupPath => Path.Combine(DataDir, "original_windows_theme_backup.json");
 
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
-    };
+    public static AppSettings Load() => LoadFrom(SettingsPath);
 
-    public static AppSettings Load()
+    public static AppSettings LoadFrom(string path)
     {
         try
         {
-            if (File.Exists(SettingsPath))
+            if (File.Exists(path))
             {
-                var json = File.ReadAllText(SettingsPath);
-                return JsonSerializer.Deserialize<AppSettings>(json, JsonOpts) ?? new AppSettings();
+                string json = File.ReadAllText(path);
+                return JsonSerializer.Deserialize(json, AppJsonContext.Default.AppSettings) ?? new AppSettings();
             }
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            // Fall back to defaults on corrupt file
+            AppLog.Warn($"Failed to read settings from '{path}'; falling back to defaults.", ex);
         }
         return new AppSettings();
     }
 
-    public void Save()
+    public void Save() => SaveTo(SettingsPath);
+
+    public void SaveTo(string path)
     {
-        Directory.CreateDirectory(DataDir);
-        File.WriteAllText(SettingsPath, JsonSerializer.Serialize(this, JsonOpts));
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        string json = JsonSerializer.Serialize(this, AppJsonContext.Default.AppSettings);
+        string tmp = path + ".tmp";
+        File.WriteAllText(tmp, json);
+        File.Move(tmp, path, overwrite: true);
     }
 
     public string GetGradingSignature() =>
         $"{GradingPreset}_v{(int)Math.Round(Vibrance * 100)}_d{(int)Math.Round(OledDepth * 100)}_g{(int)Math.Round(HorizonGlow * 100)}";
+}
+
+public sealed class OriginalWindowsThemeBackup
+{
+    public string? WallpaperPath { get; set; }
+    public int? AppsUseLightTheme { get; set; }
+    public int? SystemUsesLightTheme { get; set; }
+    public int? PersonalizeColorPrevalence { get; set; }
+    public uint? DwmAccentColor { get; set; }
+    public uint? DwmColorizationColor { get; set; }
+    public uint? DwmColorizationAfterglow { get; set; }
+    public int? DwmColorPrevalence { get; set; }
+    public uint? AccentColorMenu { get; set; }
+    public uint? StartColorMenu { get; set; }
+    public string? AccentPaletteBase64 { get; set; }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(AppSettings))]
+[JsonSerializable(typeof(OriginalWindowsThemeBackup))]
+internal sealed partial class AppJsonContext : JsonSerializerContext
+{
 }

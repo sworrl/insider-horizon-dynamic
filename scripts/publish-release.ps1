@@ -1,6 +1,6 @@
 param(
-    [string]$Version = "1.2.0",
-    [string]$Notes = "Insider Horizon Dynamic v1.2.0: Drops EOL .NET 8 and targets .NET 10 LTS and .NET 11 with LatestMajor roll-forward. Ships both the compact framework-dependent exe and a zero-prerequisite self-contained win64 zip, plus unit tests and GitHub Actions CI.",
+    [string]$Version = "1.3.0",
+    [string]$Notes = "Insider Horizon Dynamic v1.3.0: Removes WinForms and System.Drawing/GDI+ completely (pure WPF, WIC, and native Win32 Shell_NotifyIconW tray), converts P/Invokes to source-generated [LibraryImport], switches JSON to source-generated AppJsonContext, enables AnalysisLevel=latest-recommended with TreatWarningsAsErrors, evicts cached 5K scene buffers when idle, fixes StoreThemeInstaller pipe draining, adds expanded unit tests, and adds tag-triggered GitHub Actions provenance releases.",
     [switch]$PublishGitHub
 )
 

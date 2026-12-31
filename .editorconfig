@@ -1,0 +1,19 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.cs]
+indent_style = space
+indent_size = 4
+csharp_style_namespace_declarations = file_scoped:warning
+
+# WPF UI handlers and background event marshaling rely on SynchronizationContext by design.
+dotnet_diagnostic.CA2007.severity = none
+
+# Test method naming uses standard underscores (Method_Scenario_Expected).
+[tests/**/*.cs]
+dotnet_diagnostic.CA1707.severity = none

@@ -1,4 +1,3 @@
-using System.IO;
 using System.Net.Http;
 using System.Text.Json;
 
@@ -8,17 +7,31 @@ public sealed record DetectedLocation(double Latitude, double Longitude, string 
 
 public static class LocationDetector
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(5) };
+    private static readonly HttpClient Http = CreateClient();
 
-    public static async Task<DetectedLocation> DetectAsync()
+    private static HttpClient CreateClient()
     {
-        // Primary: ipwho.is (HTTPS, no key, clean JSON)
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10)
+        };
+        var client = new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(5)
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("InsiderHorizonDynamic/1.3.0");
+        return client;
+    }
+
+    public static async Task<DetectedLocation> DetectAsync(CancellationToken cancellationToken = default)
+    {
         try
         {
-            using var resp = await Http.GetAsync("https://ipwho.is/");
+            using var resp = await Http.GetAsync(new Uri("https://ipwho.is/"), cancellationToken);
             if (resp.IsSuccessStatusCode)
             {
-                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                string body = await resp.Content.ReadAsStringAsync(cancellationToken);
+                using var doc = JsonDocument.Parse(body);
                 var root = doc.RootElement;
                 if (root.TryGetProperty("success", out var ok) && ok.GetBoolean() &&
                     root.TryGetProperty("latitude", out var latEl) &&
@@ -32,9 +45,11 @@ public static class LocationDetector
                 }
             }
         }
-        catch { }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            AppLog.Warn("IP geolocation lookup failed; using timezone fallback.", ex);
+        }
 
-        // Fallback: approximate longitude from local Windows timezone offset
         double offsetHours = TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.Now).TotalHours;
         double estLon = Math.Clamp(offsetHours * 15.0, -180.0, 180.0);
         return new DetectedLocation(40.0, estLon, $"Timezone Fallback ({TimeZoneInfo.Local.StandardName})", false);

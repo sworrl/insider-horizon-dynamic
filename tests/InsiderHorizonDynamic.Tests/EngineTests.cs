@@ -1,4 +1,4 @@
-using System.Drawing;
+using System.IO;
 using System.Text.RegularExpressions;
 using InsiderHorizonDynamic.Engine;
 using InsiderHorizonDynamic.Models;
@@ -6,12 +6,14 @@ using Xunit;
 
 namespace InsiderHorizonDynamic.Tests;
 
-public class EngineTests
+public partial class EngineTests
 {
+    [GeneratedRegex("^#[0-9A-F]{6}$")]
+    private static partial Regex HexColorRegex();
+
     [Fact]
     public void SolarPosition_SummerMiddayAboveHorizon_MidnightBelow()
     {
-        // Chicago summer solstice (approx)
         var noonLocal = new DateTimeOffset(2026, 6, 21, 13, 0, 0, TimeSpan.FromHours(-5));
         var midnightLocal = new DateTimeOffset(2026, 6, 21, 1, 0, 0, TimeSpan.FromHours(-5));
 
@@ -34,10 +36,10 @@ public class EngineTests
             Longitude = -87.63
         };
 
-        var morning = new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.FromHours(-6));
+        var midday = new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.FromHours(-6));
         var night = new DateTimeOffset(2026, 12, 21, 22, 0, 0, TimeSpan.FromHours(-6));
 
-        var snapDay = SolarCalculator.Evaluate(morning, settings);
+        var snapDay = SolarCalculator.Evaluate(midday, settings);
         var snapNight = SolarCalculator.Evaluate(night, settings);
 
         Assert.InRange(snapDay.BlendFactor, 0f, 1f);
@@ -47,38 +49,188 @@ public class EngineTests
         Assert.Equal(SolarPhaseId.DeepNight, snapNight.PrimaryPhase);
         Assert.True(snapDay.RecommendedLightMode);
         Assert.False(snapNight.RecommendedLightMode);
+        Assert.True(HorizonService.IsInTwilightWindow(snapNight with { ElevationDeg = -2.0 }));
+        Assert.False(HorizonService.IsInTwilightWindow(snapDay with { ElevationDeg = 42.0 }));
+    }
+
+    [Fact]
+    public void Interpolate_EndpointsAndClamping_MatchExpectedRecipes()
+    {
+        var a = SolarPhaseCatalog.Get(SolarPhaseId.DeepNight);
+        var b = SolarPhaseCatalog.Get(SolarPhaseId.Daylight);
+
+        var start = SolarPhaseCatalog.Interpolate(a, b, -0.5f);
+        var end = SolarPhaseCatalog.Interpolate(a, b, 1.5f);
+        var mid = SolarPhaseCatalog.Interpolate(a, b, 0.5f);
+
+        Assert.Equal(a.RibbonDayMix, start.RibbonDayMix, 4);
+        Assert.Equal(b.RibbonDayMix, end.RibbonDayMix, 4);
+        Assert.Equal((a.RibbonDayMix + b.RibbonDayMix) * 0.5f, mid.RibbonDayMix, 4);
     }
 
     [Fact]
     public void AccentExtractor_BrightBlueSky_ReturnsValidBlueishHex()
     {
-        using var bmp = new Bitmap(160, 90, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.Clear(Color.FromArgb(20, 120, 220));
-        }
+        var frame = CreateSolidFrame(160, 90, new Rgb24(20, 120, 220));
+        string hex = AccentColorExtractor.ExtractAdaptiveAccentHex(frame);
 
-        string hex = AccentColorExtractor.ExtractAdaptiveAccentHex(bmp);
-        Assert.Matches(new Regex("^#[0-9A-F]{6}$"), hex);
-
-        var c = ColorTranslator.FromHtml(hex);
+        Assert.Matches(HexColorRegex(), hex);
+        var c = Rgb24.FromHex(hex);
         Assert.True(c.B > c.R, $"Expected blue-dominant accent from blue sky, got {hex}");
+        Assert.Equal(0.0, AccentColorExtractor.ColorDistance(hex, hex), 5);
     }
 
     [Fact]
     public void AccentExtractor_DarkSkyEmeraldRibbon_FavorsEmerald()
     {
-        using var bmp = new Bitmap(160, 90, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
-        using (var g = Graphics.FromImage(bmp))
+        int w = 160, h = 90;
+        byte[] buf = new byte[w * h * 3];
+        for (int y = 0; y < h; y++)
         {
-            g.Clear(Color.FromArgb(8, 12, 26));
-            g.FillRectangle(new SolidBrush(Color.FromArgb(10, 180, 100)), 0, 40, 160, 50);
+            Rgb24 px = y < 40 ? new Rgb24(8, 12, 26) : new Rgb24(10, 180, 100);
+            for (int x = 0; x < w; x++)
+            {
+                int o = (y * w + x) * 3;
+                buf[o] = px.B;
+                buf[o + 1] = px.G;
+                buf[o + 2] = px.R;
+            }
         }
 
-        string hex = AccentColorExtractor.ExtractAdaptiveAccentHex(bmp);
-        Assert.Matches(new Regex("^#[0-9A-F]{6}$"), hex);
+        var frame = new RenderedFrame(w, h, buf);
+        string hex = AccentColorExtractor.ExtractAdaptiveAccentHex(frame);
 
-        var c = ColorTranslator.FromHtml(hex);
+        Assert.Matches(HexColorRegex(), hex);
+        var c = Rgb24.FromHex(hex);
         Assert.True(c.G > c.R, $"Expected emerald-leaning accent from dark sky + green ribbon, got {hex}");
+    }
+
+    [Fact]
+    public void AccentPalette_Produces32BytesWithDecreasingLuminance()
+    {
+        byte[] pal = WindowsThemeSync.BuildWindows11AccentPalette(new Rgb24(22, 131, 212), out Rgb24 dark1);
+
+        Assert.Equal(32, pal.Length);
+        double prevLuma = 256.0;
+        for (int i = 0; i < 7; i++)
+        {
+            byte r = pal[i * 4 + 0];
+            byte g = pal[i * 4 + 1];
+            byte b = pal[i * 4 + 2];
+            byte a = pal[i * 4 + 3];
+            Assert.Equal(0xFF, a);
+            double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            Assert.True(luma <= prevLuma, $"Expected monotonically decreasing luminance at slot {i}: {luma:F1} > {prevLuma:F1}");
+            prevLuma = luma;
+        }
+
+        Assert.Equal(new Rgb24(pal[16], pal[17], pal[18]), dark1);
+        Assert.Equal(0x00, pal[31]);
+    }
+
+    [Fact]
+    public void RenderFrame_SyntheticScene_ProducesDistinctPresetOutputs()
+    {
+        const int w = 64, h = 36, maxSky = 20;
+        byte[] day = new byte[w * h * 3];
+        byte[] night = new byte[w * h * 3];
+        float[] hy = new float[w];
+        float[] cloud = new float[w * maxSky];
+        float[] under = new float[w * maxSky];
+        float[] stars = new float[w * maxSky * 3];
+
+        Array.Fill(hy, 14f);
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                int o = (y * w + x) * 3;
+                if (y < 14)
+                {
+                    day[o] = 220; day[o + 1] = 140; day[o + 2] = 40;
+                    night[o] = 35; night[o + 1] = 18; night[o + 2] = 10;
+                    cloud[y * w + x] = 0.2f;
+                    under[y * w + x] = 0.5f;
+                }
+                else
+                {
+                    day[o] = 110; day[o + 1] = 175; day[o + 2] = 30;
+                    night[o] = 75; night[o + 1] = 120; night[o + 2] = 12;
+                }
+            }
+        }
+        stars[(4 * w + 10) * 3 + 0] = 0.8f;
+        stars[(4 * w + 10) * 3 + 1] = 0.9f;
+        stars[(4 * w + 10) * 3 + 2] = 1.0f;
+
+        var scene = new HorizonSceneData
+        {
+            Width = w,
+            Height = h,
+            MaxSkyY = maxSky,
+            DayBgr = day,
+            NightBgr = night,
+            HorizonY = hy,
+            CloudDensity = cloud,
+            CloudUnderlit = under,
+            StarRgb = stars
+        };
+
+        var recipe = SolarPhaseCatalog.Get(SolarPhaseId.DeepNight);
+        var nat = HorizonRenderer.RenderFrame(scene, recipe, new AppSettings { GradingPreset = GradingPreset.BalancedNatural });
+        var aurora = HorizonRenderer.RenderFrame(scene, recipe, new AppSettings { GradingPreset = GradingPreset.ElectricAurora });
+
+        Assert.Equal(w, nat.Width);
+        Assert.Equal(h, nat.Height);
+        Assert.Equal(w * h * 3, nat.Bgr24.Length);
+        Assert.False(nat.Bgr24.AsSpan().SequenceEqual(aurora.Bgr24));
+    }
+
+    [Fact]
+    public void AppSettings_RoundTripAndCorruptFallback_WorkCleanly()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"ihd_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var original = new AppSettings
+            {
+                ScheduleMode = ScheduleMode.FixedSchedule,
+                GradingPreset = GradingPreset.ElectricAurora,
+                Latitude = 37.7749,
+                Longitude = -122.4194,
+                TwilightCrossfadeSeconds = 30,
+                LockDarkMode = true
+            };
+            original.SaveTo(tmp);
+
+            var loaded = AppSettings.LoadFrom(tmp);
+            Assert.Equal(ScheduleMode.FixedSchedule, loaded.ScheduleMode);
+            Assert.Equal(GradingPreset.ElectricAurora, loaded.GradingPreset);
+            Assert.Equal(37.7749, loaded.Latitude, 4);
+            Assert.Equal(-122.4194, loaded.Longitude, 4);
+            Assert.Equal(30, loaded.TwilightCrossfadeSeconds);
+            Assert.True(loaded.LockDarkMode);
+
+            File.WriteAllText(tmp, "{ not valid json");
+            var fallback = AppSettings.LoadFrom(tmp);
+            Assert.Equal(GradingPreset.VividOled, fallback.GradingPreset);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+            if (File.Exists(tmp + ".tmp")) File.Delete(tmp + ".tmp");
+        }
+    }
+
+    private static RenderedFrame CreateSolidFrame(int w, int h, Rgb24 color)
+    {
+        byte[] buf = new byte[w * h * 3];
+        for (int i = 0; i < buf.Length; i += 3)
+        {
+            buf[i] = color.B;
+            buf[i + 1] = color.G;
+            buf[i + 2] = color.R;
+        }
+        return new RenderedFrame(w, h, buf);
     }
 }

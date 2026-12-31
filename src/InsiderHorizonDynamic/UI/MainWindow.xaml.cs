@@ -1,9 +1,7 @@
 using System.ComponentModel;
-using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -19,12 +17,19 @@ namespace InsiderHorizonDynamic.UI;
 
 public partial class MainWindow : Window
 {
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    [LibraryImport("shell32.dll", EntryPoint = "ExtractIconExW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial uint ExtractIconExW(string lpszFile, int nIconIndex, IntPtr[]? phiconLarge, IntPtr[]? phiconSmall, uint nIcons);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool DestroyIcon(IntPtr hIcon);
 
     private readonly HorizonService _service;
     private readonly DispatcherTimer _previewDebounce;
-    private readonly List<System.Windows.Controls.Button> _phaseButtons = new();
+    private readonly List<Button> _phaseButtons = [];
     private CancellationTokenSource? _previewPlaybackCts;
     private bool _suppressEvents = true;
     private bool _allowClose;
@@ -36,6 +41,7 @@ public partial class MainWindow : Window
 
     public MainWindow(HorizonService service)
     {
+        ArgumentNullException.ThrowIfNull(service);
         InitializeComponent();
         _service = service;
         _previewSnapshot = service.CurrentState.Snapshot;
@@ -53,17 +59,14 @@ public partial class MainWindow : Window
         LoadSettingsToUi();
 
         _service.StateChanged += OnServiceStateChanged;
-        _service.StatusMessage += msg => Dispatcher.BeginInvoke(() => StatusFooter.Text = msg);
+        _service.StatusMessage += OnServiceStatusMessage;
 
         SourceInitialized += (_, _) =>
         {
             ApplyDarkWindowChrome();
             TrySetWindowIcon();
         };
-        Loaded += (_, _) =>
-        {
-            SyncPreviewFromState(_service.CurrentState);
-        };
+        Loaded += (_, _) => SyncPreviewFromState(_service.CurrentState);
     }
 
     public void ForceClose()
@@ -75,6 +78,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(CancelEventArgs e)
     {
+        ArgumentNullException.ThrowIfNull(e);
         if (!_allowClose)
         {
             StopPreviewPlayback();
@@ -84,27 +88,41 @@ public partial class MainWindow : Window
         }
         StopPreviewPlayback();
         _service.StateChanged -= OnServiceStateChanged;
+        _service.StatusMessage -= OnServiceStatusMessage;
         base.OnClosing(e);
     }
+
+    private void OnServiceStatusMessage(string msg) =>
+        Dispatcher.BeginInvoke(() => StatusFooter.Text = msg);
 
     private void TrySetWindowIcon()
     {
         try
         {
             string? exe = Environment.ProcessPath;
-            if (!string.IsNullOrEmpty(exe) && File.Exists(exe))
+            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return;
+
+            IntPtr[] largeIcons = new IntPtr[1];
+            uint count = ExtractIconExW(exe, 0, largeIcons, null, 1);
+            if (count > 0 && largeIcons[0] != IntPtr.Zero)
             {
-                using var ico = System.Drawing.Icon.ExtractAssociatedIcon(exe);
-                if (ico is not null)
+                try
                 {
                     Icon = Imaging.CreateBitmapSourceFromHIcon(
-                        ico.Handle,
+                        largeIcons[0],
                         Int32Rect.Empty,
                         BitmapSizeOptions.FromEmptyOptions());
                 }
+                finally
+                {
+                    DestroyIcon(largeIcons[0]);
+                }
             }
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or ExternalException)
+        {
+            AppLog.Warn("Failed to load embedded window icon.", ex);
+        }
     }
 
     private void ApplyDarkWindowChrome()
@@ -113,11 +131,14 @@ public partial class MainWindow : Window
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             int useDark = 1;
-            DwmSetWindowAttribute(hwnd, 20, ref useDark, sizeof(int));
+            _ = DwmSetWindowAttribute(hwnd, 20, ref useDark, sizeof(int));
             int round = 2;
-            DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int));
+            _ = DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int));
         }
-        catch { }
+        catch (ExternalException ex)
+        {
+            AppLog.Warn("Failed to apply DWM dark window attributes.", ex);
+        }
     }
 
     private void BuildPhasePills()
@@ -133,14 +154,14 @@ public partial class MainWindow : Window
                 Width = 8,
                 Height = 8,
                 CornerRadius = new CornerRadius(4),
-                Background = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(phase.SkyAccentHex)),
+                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(phase.SkyAccentHex)),
                 Margin = new Thickness(0, 0, 5, 0)
             };
-            var sp = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
             sp.Children.Add(dot);
             sp.Children.Add(new TextBlock { Text = phase.ShortLabel, FontSize = 11.5 });
 
-            var btn = new System.Windows.Controls.Button
+            var btn = new Button
             {
                 Content = sp,
                 Tag = pid,
@@ -224,7 +245,7 @@ public partial class MainWindow : Window
     {
         bool effLight = !_service.Settings.LockDarkMode && snap.RecommendedLightMode;
 
-        var accentBrush = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(accentHex));
+        var accentBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(accentHex));
         HeaderAccentDot.Background = accentBrush;
         PreviewAccentSwatch.Background = accentBrush;
 
@@ -245,9 +266,9 @@ public partial class MainWindow : Window
                            };
         LiveSunReadout.Text = $"Sun {snap.ElevationDeg:+0.0;-0.0}°";
 
-        string sr = snap.Sunrise?.ToString("HH:mm") ?? "--:--";
-        string sn = snap.SolarNoon?.ToString("HH:mm") ?? "--:--";
-        string ss = snap.Sunset?.ToString("HH:mm") ?? "--:--";
+        string sr = snap.Sunrise?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "--:--";
+        string sn = snap.SolarNoon?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "--:--";
+        string ss = snap.Sunset?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "--:--";
         SunTimesText.Text = $"Sunrise {sr}  ·  Noon {sn}  ·  Sunset {ss}";
     }
 
@@ -257,11 +278,11 @@ public partial class MainWindow : Window
         {
             bool match = btn.Tag is SolarPhaseId id && id == activeId;
             btn.BorderBrush = match
-                ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(0, 212, 155))
-                : (System.Windows.Media.Brush)FindResource("ControlBorder");
+                ? new SolidColorBrush(Color.FromRgb(0, 212, 155))
+                : (Brush)FindResource("ControlBorder");
             btn.Background = match
-                ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(22, 48, 44))
-                : (System.Windows.Media.Brush)FindResource("ControlBg");
+                ? new SolidColorBrush(Color.FromRgb(22, 48, 44))
+                : (Brush)FindResource("ControlBg");
         }
     }
 
@@ -270,53 +291,40 @@ public partial class MainWindow : Window
         int gen = Interlocked.Increment(ref _renderGeneration);
         var settingsCopy = CloneSettingsForPreview();
 
-        Task.Run(() =>
+        AppLog.FireAndForget(Task.Run(() =>
         {
-            var (bmp, extractedHex) = _service.Renderer.RenderBitmapWithAccent(recipe, settingsCopy, preview: true);
-            using (bmp)
+            var (frame, extractedHex) = _service.Renderer.RenderFrameWithAccent(recipe, settingsCopy, preview: true);
+            // Zero-copy BitmapSource straight from BGR24 buffer (no PNG encode/decode round-trip)
+            var bs = HorizonRenderer.ToBitmapSource(frame);
+            string resolvedAccent = _service.ResolveAccentHex(recipe, extractedHex);
+
+            if (gen == Volatile.Read(ref _renderGeneration))
             {
-                using var ms = new MemoryStream();
-                bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-                ms.Position = 0;
-
-                var bi = new BitmapImage();
-                bi.BeginInit();
-                bi.CacheOption = BitmapCacheOption.OnLoad;
-                bi.StreamSource = ms;
-                bi.EndInit();
-                bi.Freeze();
-
-                string resolvedAccent = _service.ResolveAccentHex(recipe, extractedHex);
-
-                if (gen == Volatile.Read(ref _renderGeneration))
+                Dispatcher.BeginInvoke(() =>
                 {
-                    Dispatcher.BeginInvoke(() =>
-                    {
-                        _previewAccentHex = resolvedAccent;
-                        UpdateHeaderAndOverlays(snap, recipe, resolvedAccent);
+                    _previewAccentHex = resolvedAccent;
+                    UpdateHeaderAndOverlays(snap, recipe, resolvedAccent);
 
-                        // Apple-style dual-layer smooth opacity crossfade inside preview card
-                        if (PreviewImageFront.Source is not null && crossfadeMs > 0)
+                    if (PreviewImageFront.Source is not null && crossfadeMs > 0)
+                    {
+                        PreviewImageBack.Source = PreviewImageFront.Source;
+                        PreviewImageFront.BeginAnimation(OpacityProperty, null);
+                        PreviewImageFront.Opacity = 0.0;
+                        PreviewImageFront.Source = bs;
+                        var anim = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(crossfadeMs))
                         {
-                            PreviewImageBack.Source = PreviewImageFront.Source;
-                            PreviewImageFront.BeginAnimation(OpacityProperty, null);
-                            PreviewImageFront.Opacity = 0.0;
-                            PreviewImageFront.Source = bi;
-                            var anim = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(crossfadeMs))
-                            {
-                                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
-                            };
-                            PreviewImageFront.BeginAnimation(OpacityProperty, anim);
-                        }
-                        else
-                        {
-                            PreviewImageFront.Opacity = 1.0;
-                            PreviewImageFront.Source = bi;
-                        }
-                    });
-                }
+                            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
+                        };
+                        PreviewImageFront.BeginAnimation(OpacityProperty, anim);
+                    }
+                    else
+                    {
+                        PreviewImageFront.Opacity = 1.0;
+                        PreviewImageFront.Source = bs;
+                    }
+                });
             }
-        });
+        }), "MainWindow.RenderPreview", OnServiceStatusMessage);
     }
 
     private AppSettings CloneSettingsForPreview() => new()
@@ -339,21 +347,20 @@ public partial class MainWindow : Window
         SolarArcCanvas.Children.Add(new Line
         {
             X1 = 0, Y1 = horizonY, X2 = w, Y2 = horizonY,
-            Stroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(80, 140, 165, 195)),
+            Stroke = new SolidColorBrush(Color.FromArgb(80, 140, 165, 195)),
             StrokeThickness = 1,
-            StrokeDashArray = new DoubleCollection { 4, 4 }
+            StrokeDashArray = [4, 4]
         });
 
-        // Subtle warm highlight band around Dusk / Sunset twilight window on the solar curve
         if (snap.Sunset.HasValue)
         {
             double ssFrac = snap.Sunset.Value.TimeOfDay.TotalHours / 24.0;
             double bandW = w * (2.2 / 24.0);
-            var duskBand = new System.Windows.Shapes.Rectangle
+            var duskBand = new Rectangle
             {
                 Width = bandW,
                 Height = h,
-                Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(26, 255, 118, 72))
+                Fill = new SolidColorBrush(Color.FromArgb(26, 255, 118, 72))
             };
             Canvas.SetLeft(duskBand, Math.Clamp(ssFrac * w - bandW * 0.5, 0, Math.Max(0, w - bandW)));
             SolarArcCanvas.Children.Add(duskBand);
@@ -361,7 +368,7 @@ public partial class MainWindow : Window
 
         var poly = new Polyline
         {
-            Stroke = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0, 196, 140)),
+            Stroke = new SolidColorBrush(Color.FromRgb(0, 196, 140)),
             StrokeThickness = 2
         };
 
@@ -374,7 +381,7 @@ public partial class MainWindow : Window
             double elev = SolarCalculator.ComputeSunPosition(t, _service.Settings.Latitude, _service.Settings.Longitude).ElevationDeg;
             double x = frac * w;
             double y = Math.Clamp(horizonY - (elev / maxAbs) * (h * 0.42), 4, h - 4);
-            poly.Points.Add(new System.Windows.Point(x, y));
+            poly.Points.Add(new Point(x, y));
         }
         SolarArcCanvas.Children.Add(poly);
 
@@ -382,17 +389,17 @@ public partial class MainWindow : Window
         double cx = curFrac * w;
         double cy = Math.Clamp(horizonY - (snap.ElevationDeg / maxAbs) * (h * 0.42), 4, h - 4);
 
-        var dotColor = snap.ElevationDeg >= 4.0
-            ? System.Windows.Media.Color.FromRgb(255, 206, 94)
+        Color dotColor = snap.ElevationDeg >= 4.0
+            ? Color.FromRgb(255, 206, 94)
             : snap.ElevationDeg >= -6.0
-                ? System.Windows.Media.Color.FromRgb(255, 128, 86)
-                : System.Windows.Media.Color.FromRgb(120, 184, 255);
+                ? Color.FromRgb(255, 128, 86)
+                : Color.FromRgb(120, 184, 255);
 
         var dot = new Ellipse
         {
             Width = 10, Height = 10,
             Fill = new SolidColorBrush(dotColor),
-            Stroke = System.Windows.Media.Brushes.White,
+            Stroke = Brushes.White,
             StrokeThickness = 1.5
         };
         Canvas.SetLeft(dot, cx - 5);
@@ -409,7 +416,6 @@ public partial class MainWindow : Window
         _isScrubbing = true;
         int mins = (int)Math.Round(TimeScrubber.Value);
         ScrubberTimeLabel.Text = $"{mins / 60:D2}:{mins % 60:D2}";
-
         UpdateScrubbedTime(mins, immediateRender: false);
     }
 
@@ -446,22 +452,32 @@ public partial class MainWindow : Window
 
     private void StopPreviewPlayback()
     {
-        try { _previewPlaybackCts?.Cancel(); } catch { }
+        try
+        {
+            _previewPlaybackCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
         _previewPlaybackCts = null;
         PlayDuskBtn.Content = "Preview Dusk Crossfade";
         Play24hBtn.Content = "Preview 24h Cycle";
     }
 
-    private async void OnPlayDuskPreviewClick(object sender, RoutedEventArgs e)
+    private void OnPlayDuskPreviewClick(object sender, RoutedEventArgs e)
     {
         if (_previewPlaybackCts is not null)
         {
             StopPreviewPlayback();
             return;
         }
+        AppLog.FireAndForget(PlayDuskPreviewAsync(), "MainWindow.PlayDuskPreview", OnServiceStatusMessage);
+    }
 
+    private async Task PlayDuskPreviewAsync()
+    {
         _isScrubbing = true;
-        var cts = new CancellationTokenSource();
+        using var cts = new CancellationTokenSource();
         _previewPlaybackCts = cts;
         PlayDuskBtn.Content = "Stop Dusk Preview";
 
@@ -489,23 +505,32 @@ public partial class MainWindow : Window
             if (!cts.Token.IsCancellationRequested)
                 StatusFooter.Text = "Dusk preview complete · Click 'Live Desktop Dusk Fade' to watch it on your real desktop";
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+        }
         finally
         {
-            StopPreviewPlayback();
+            if (ReferenceEquals(_previewPlaybackCts, cts))
+                _previewPlaybackCts = null;
+            PlayDuskBtn.Content = "Preview Dusk Crossfade";
+            Play24hBtn.Content = "Preview 24h Cycle";
         }
     }
 
-    private async void OnPlay24hPreviewClick(object sender, RoutedEventArgs e)
+    private void OnPlay24hPreviewClick(object sender, RoutedEventArgs e)
     {
         if (_previewPlaybackCts is not null)
         {
             StopPreviewPlayback();
             return;
         }
+        AppLog.FireAndForget(Play24hPreviewAsync(), "MainWindow.Play24hPreview", OnServiceStatusMessage);
+    }
 
+    private async Task Play24hPreviewAsync()
+    {
         _isScrubbing = true;
-        var cts = new CancellationTokenSource();
+        using var cts = new CancellationTokenSource();
         _previewPlaybackCts = cts;
         Play24hBtn.Content = "Stop 24h Preview";
 
@@ -523,14 +548,19 @@ public partial class MainWindow : Window
                 await Task.Delay(260, cts.Token);
             }
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+        }
         finally
         {
-            StopPreviewPlayback();
+            if (ReferenceEquals(_previewPlaybackCts, cts))
+                _previewPlaybackCts = null;
+            PlayDuskBtn.Content = "Preview Dusk Crossfade";
+            Play24hBtn.Content = "Preview 24h Cycle";
         }
     }
 
-    private async void OnPlayLiveDuskDesktopClick(object sender, RoutedEventArgs e)
+    private void OnPlayLiveDuskDesktopClick(object sender, RoutedEventArgs e)
     {
         StopPreviewPlayback();
         if (_service.IsTransitionPlaying)
@@ -541,8 +571,19 @@ public partial class MainWindow : Window
         }
 
         LiveDuskDesktopBtn.Content = "Stop Desktop Fade";
-        await _service.PlayDuskDesktopCrossfadeAsync(returnToLiveAfter: false);
-        LiveDuskDesktopBtn.Content = "Live Desktop Dusk Fade";
+        AppLog.FireAndForget(RunLiveDuskDesktopAsync(), "MainWindow.LiveDuskDesktop", OnServiceStatusMessage);
+    }
+
+    private async Task RunLiveDuskDesktopAsync()
+    {
+        try
+        {
+            await _service.PlayDuskDesktopCrossfadeAsync(returnToLiveAfter: false);
+        }
+        finally
+        {
+            LiveDuskDesktopBtn.Content = "Live Desktop Dusk Fade";
+        }
     }
 
     private void OnPhasePillClicked(SolarPhaseId pid)
@@ -562,23 +603,18 @@ public partial class MainWindow : Window
         StatusFooter.Text = $"Previewing {_previewRecipe.DisplayName} · Click 'Apply to Desktop' to crossfade live";
     }
 
-    private async void OnApplyNowClick(object sender, RoutedEventArgs e)
+    private void OnApplyNowClick(object sender, RoutedEventArgs e)
     {
         StopPreviewPlayback();
-        if (_isScrubbing)
-        {
-            if (_previewSnapshot.PrimaryPhase == _previewSnapshot.SecondaryPhase && _previewSnapshot.BlendFactor == 0f)
-                await _service.ApplyPhaseAsync(_previewRecipe.Id, setManualMode: false, animateTransition: true);
-            else
-                await _service.ApplyCustomTimeAsync(_previewSnapshot.LocalTime, animateTransition: true);
-        }
-        else
-        {
-            await _service.ApplyLiveAsync(force: true, animateTransition: true);
-        }
+        Task work = _isScrubbing
+            ? (_previewSnapshot.PrimaryPhase == _previewSnapshot.SecondaryPhase && _previewSnapshot.BlendFactor == 0f
+                ? _service.ApplyPhaseAsync(_previewRecipe.Id, setManualMode: false, animateTransition: true)
+                : _service.ApplyCustomTimeAsync(_previewSnapshot.LocalTime, animateTransition: true))
+            : _service.ApplyLiveAsync(force: true, animateTransition: true);
+        AppLog.FireAndForget(work, "MainWindow.ApplyNow", OnServiceStatusMessage);
     }
 
-    private async void OnResumeLiveClick(object sender, RoutedEventArgs e)
+    private void OnResumeLiveClick(object sender, RoutedEventArgs e)
     {
         StopPreviewPlayback();
         _service.CancelActiveTransition();
@@ -588,6 +624,11 @@ public partial class MainWindow : Window
             _service.Settings.ScheduleMode = ScheduleMode.AutoSolar;
             _service.Settings.Save();
         }
+        AppLog.FireAndForget(ResumeLiveAsync(), "MainWindow.ResumeLive", OnServiceStatusMessage);
+    }
+
+    private async Task ResumeLiveAsync()
+    {
         await _service.ApplyLiveAsync(force: true, animateTransition: true);
         SyncPreviewFromState(_service.CurrentState);
     }
@@ -622,7 +663,7 @@ public partial class MainWindow : Window
         GlowValText.Text = $"{Math.Round(GlowSlider.Value)}%";
     }
 
-    private async void OnResetGradingClick(object sender, RoutedEventArgs e)
+    private void OnResetGradingClick(object sender, RoutedEventArgs e)
     {
         _service.Settings.GradingPreset = GradingPreset.VividOled;
         _service.Settings.Vibrance = 1.0;
@@ -631,10 +672,11 @@ public partial class MainWindow : Window
         _service.Settings.Save();
         LoadSettingsToUi();
         RenderPreviewAsync(_previewRecipe, _previewSnapshot, crossfadeMs: 320);
-        if (!_isScrubbing) await _service.ApplyLiveAsync(force: true, animateTransition: false);
+        if (!_isScrubbing)
+            AppLog.FireAndForget(_service.ApplyLiveAsync(force: true, animateTransition: false), "MainWindow.ResetGrading", OnServiceStatusMessage);
     }
 
-    private async void OnSyncSettingChanged(object sender, RoutedEventArgs e)
+    private void OnSyncSettingChanged(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents || !IsLoaded) return;
         var s = _service.Settings;
@@ -649,7 +691,7 @@ public partial class MainWindow : Window
         s.Save();
 
         RenderPreviewAsync(_previewRecipe, _previewSnapshot, crossfadeMs: 180);
-        await _service.ApplyLiveAsync(force: true, animateTransition: false);
+        AppLog.FireAndForget(_service.ApplyLiveAsync(force: true, animateTransition: false), "MainWindow.SyncSetting", OnServiceStatusMessage);
     }
 
     private void OnAutostartToggled(object sender, RoutedEventArgs e)
@@ -661,7 +703,7 @@ public partial class MainWindow : Window
             : "Disabled startup with Windows";
     }
 
-    private async void OnScheduleSettingChanged(object sender, RoutedEventArgs e)
+    private void OnScheduleSettingChanged(object sender, RoutedEventArgs e)
     {
         if (_suppressEvents || !IsLoaded) return;
         var s = _service.Settings;
@@ -675,12 +717,17 @@ public partial class MainWindow : Window
         s.Save();
         FixedHoursPanel.Visibility = s.ScheduleMode == ScheduleMode.FixedSchedule ? Visibility.Visible : Visibility.Collapsed;
         _isScrubbing = false;
-        await _service.ApplyLiveAsync(force: true, animateTransition: false);
+        AppLog.FireAndForget(_service.ApplyLiveAsync(force: true, animateTransition: false), "MainWindow.ScheduleSetting", OnServiceStatusMessage);
     }
 
-    private async void OnDetectLocationClick(object sender, RoutedEventArgs e)
+    private void OnDetectLocationClick(object sender, RoutedEventArgs e)
     {
         StatusFooter.Text = "Detecting coordinates...";
+        AppLog.FireAndForget(DetectLocationAsync(), "MainWindow.DetectLocation", OnServiceStatusMessage);
+    }
+
+    private async Task DetectLocationAsync()
+    {
         var loc = await LocationDetector.DetectAsync();
         _service.Settings.Latitude = Math.Round(loc.Latitude, 4);
         _service.Settings.Longitude = Math.Round(loc.Longitude, 4);
@@ -693,7 +740,7 @@ public partial class MainWindow : Window
         StatusFooter.Text = $"Location updated: {loc.Label} ({_service.Settings.Latitude:F2}, {_service.Settings.Longitude:F2})";
     }
 
-    private async void OnSaveLocationClick(object sender, RoutedEventArgs e)
+    private void OnSaveLocationClick(object sender, RoutedEventArgs e)
     {
         var s = _service.Settings;
         if (double.TryParse(LatBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double lat))
@@ -704,7 +751,7 @@ public partial class MainWindow : Window
             s.FixedSunriseHour = Math.Clamp(sr, 3, 11);
         if (double.TryParse(FixedSunsetBox.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double ss))
             s.FixedSunsetHour = Math.Clamp(ss, 13, 23);
-        if (int.TryParse(IntervalBox.Text, out int iv))
+        if (int.TryParse(IntervalBox.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int iv))
             s.UpdateIntervalMinutes = Math.Clamp(iv, 1, 60);
 
         s.LocationLabel = $"Custom ({s.Latitude:F2}, {s.Longitude:F2})";
@@ -712,21 +759,31 @@ public partial class MainWindow : Window
         s.Save();
         LoadSettingsToUi();
         _isScrubbing = false;
-        await _service.ApplyLiveAsync(force: true, animateTransition: false);
+        AppLog.FireAndForget(_service.ApplyLiveAsync(force: true, animateTransition: false), "MainWindow.SaveLocation", OnServiceStatusMessage);
     }
 
-    private async void OnInstallStoreThemesClick(object sender, RoutedEventArgs e)
+    private void OnInstallStoreThemesClick(object sender, RoutedEventArgs e)
     {
         StatusFooter.Text = "Checking and installing official Microsoft Store Horizon themes via winget...";
-        var (okD, okN, summary) = await Task.Run(() => StoreThemeInstaller.EnsureInstalledAndExtracted(allowNetworkInstall: true));
+        AppLog.FireAndForget(InstallStoreThemesAsync(), "MainWindow.InstallStoreThemes", OnServiceStatusMessage);
+    }
+
+    private async Task InstallStoreThemesAsync()
+    {
+        var (okD, okN, summary) = await Task.Run(() => StoreThemeInstaller.EnsureInstalledAndExtracted(allowNetworkInstall: true, AppLog.Info));
         if (!okD || !okN)
             StoreThemeInstaller.OpenMicrosoftStoreFallback(!okD, !okN);
         StatusFooter.Text = summary;
     }
 
-    private async void OnExportThemesClick(object sender, RoutedEventArgs e)
+    private void OnExportThemesClick(object sender, RoutedEventArgs e)
     {
         StatusFooter.Text = "Exporting 5K enhanced Windows .theme files...";
+        AppLog.FireAndForget(ExportThemesAsync(), "MainWindow.ExportThemes", OnServiceStatusMessage);
+    }
+
+    private async Task ExportThemesAsync()
+    {
         var files = await Task.Run(() => ThemeExporter.ExportWindowsThemes(_service.Renderer, _service.Settings));
         StatusFooter.Text = $"Exported {files.Count} Windows .theme files to LocalAppData\\Microsoft\\Windows\\Themes\\InsiderHorizonEnhanced";
     }
@@ -739,7 +796,7 @@ public partial class MainWindow : Window
             : "No original backup file found yet";
     }
 
-    private static void SelectComboByTag(System.Windows.Controls.ComboBox cb, string tag)
+    private static void SelectComboByTag(ComboBox cb, string tag)
     {
         foreach (ComboBoxItem item in cb.Items)
         {

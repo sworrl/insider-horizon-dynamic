@@ -1,6 +1,4 @@
-using System.Drawing;
 using System.IO;
-using System.Threading;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using InsiderHorizonDynamic.Models;
@@ -40,6 +38,7 @@ public sealed class HorizonService : IDisposable
 
     public HorizonService(AppSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(settings);
         Settings = settings;
         var snap = SolarCalculator.Evaluate(DateTimeOffset.Now, Settings);
         var recipe = ResolveRecipe(snap);
@@ -51,21 +50,23 @@ public sealed class HorizonService : IDisposable
             DateTimeOffset.MinValue,
             false);
 
-        // Lightweight 5-second heartbeat so Dawn/Dusk micro-crossfades hit exact 10-60s cadence with ~0% idle CPU
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        _timer.Tick += async (_, _) => await TickAsync();
+        _timer.Tick += (_, _) => AppLog.FireAndForget(TickAsync(), "HorizonService.Tick", msg => StatusMessage?.Invoke(msg));
 
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.TimeChanged += OnTimeChanged;
     }
 
-    public static bool IsInTwilightWindow(SolarSnapshot snap) =>
-        snap.ElevationDeg is >= -14.5 and <= 14.5;
+    public static bool IsInTwilightWindow(SolarSnapshot snap)
+    {
+        ArgumentNullException.ThrowIfNull(snap);
+        return snap.ElevationDeg is >= -14.5 and <= 14.5;
+    }
 
     public void Start()
     {
         _timer.Start();
-        _ = InitializeAsync();
+        AppLog.FireAndForget(InitializeAsync(), "HorizonService.Initialize", msg => StatusMessage?.Invoke(msg));
     }
 
     private async Task InitializeAsync()
@@ -84,28 +85,38 @@ public sealed class HorizonService : IDisposable
         await ApplyLiveAsync(force: true, animateTransition: false);
     }
 
-    private async void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
-        if (e.Mode == PowerModes.Resume)
-        {
-            await Task.Delay(2500);
-            await ApplyLiveAsync(force: true, animateTransition: Settings.AnimatedPhaseTransitions);
-        }
+        if (e.Mode != PowerModes.Resume) return;
+        AppLog.FireAndForget(HandleResumeAsync(), "HorizonService.PowerResume", msg => StatusMessage?.Invoke(msg));
     }
 
-    private async void OnTimeChanged(object? sender, EventArgs e)
+    private async Task HandleResumeAsync()
     {
+        await Task.Delay(2500);
         await ApplyLiveAsync(force: true, animateTransition: Settings.AnimatedPhaseTransitions);
+    }
+
+    private void OnTimeChanged(object? sender, EventArgs e)
+    {
+        AppLog.FireAndForget(
+            ApplyLiveAsync(force: true, animateTransition: Settings.AnimatedPhaseTransitions),
+            "HorizonService.TimeChanged",
+            msg => StatusMessage?.Invoke(msg));
     }
 
     private async Task TickAsync()
     {
-        if (IsTransitionPlaying) return;
+        if (IsTransitionPlaying || _disposed) return;
         var now = DateTimeOffset.Now;
         var snap = SolarCalculator.Evaluate(now, Settings);
         bool inTwilight = Settings.TwilightCrossfadeEnabled
                        && Settings.ScheduleMode != ScheduleMode.ManualPhase
                        && IsInTwilightWindow(snap);
+
+        // Evict cached 5K buffers (~235 MB) when idling outside twilight crossfades.
+        if (!inTwilight && (now - _lastWallpaperWrite).TotalMinutes >= 2.0)
+            Renderer.ReleaseFullScene();
 
         double requiredSeconds = inTwilight
             ? Math.Clamp(Settings.TwilightCrossfadeSeconds, 10, 60)
@@ -119,6 +130,7 @@ public sealed class HorizonService : IDisposable
 
     public SolarPhaseRecipe ResolveRecipe(SolarSnapshot snap)
     {
+        ArgumentNullException.ThrowIfNull(snap);
         if (!Settings.SmoothInterpolation || Settings.ScheduleMode == ScheduleMode.ManualPhase || snap.PrimaryPhase == snap.SecondaryPhase)
         {
             var picked = snap.BlendFactor >= 0.5f ? snap.SecondaryPhase : snap.PrimaryPhase;
@@ -130,20 +142,29 @@ public sealed class HorizonService : IDisposable
             snap.BlendFactor);
     }
 
-    public string ResolveAccentHex(SolarPhaseRecipe recipe, string? adaptiveExtractedHex = null) =>
-        Settings.AccentStyle switch
+    public string ResolveAccentHex(SolarPhaseRecipe recipe, string? adaptiveExtractedHex = null)
+    {
+        ArgumentNullException.ThrowIfNull(recipe);
+        return Settings.AccentStyle switch
         {
             AccentStyle.InsiderEmerald => recipe.EmeraldAccentHex,
             AccentStyle.SkyAndHorizon => recipe.SkyAccentHex,
             _ => !string.IsNullOrWhiteSpace(adaptiveExtractedHex) ? adaptiveExtractedHex : recipe.SkyAccentHex
         };
+    }
 
     private string ResolveFallbackAccentHex(SolarPhaseRecipe recipe) =>
         Settings.AccentStyle == AccentStyle.InsiderEmerald ? recipe.EmeraldAccentHex : recipe.SkyAccentHex;
 
     public void CancelActiveTransition()
     {
-        try { _transitionCts?.Cancel(); } catch { }
+        try
+        {
+            _transitionCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     public async Task ApplyLiveAsync(bool force = false, bool animateTransition = false, bool fastCrossfadeFormat = false)
@@ -183,14 +204,10 @@ public sealed class HorizonService : IDisposable
         await ApplyWithOptionalCrossfadeAsync(snap, recipe, isScrubbed: !setManualMode, force: true, animateTransition: animateTransition, fastFormat: false);
     }
 
-    /// <summary>
-    /// Apple-style cinematic live Dusk crossfade sweep on the actual Windows 11 desktop:
-    /// glides smoothly from Golden Hour -> Sunset -> Twilight -> Blue Hour -> Deep Night.
-    /// </summary>
     public async Task PlayDuskDesktopCrossfadeAsync(bool returnToLiveAfter = false)
     {
         CancelActiveTransition();
-        var cts = new CancellationTokenSource();
+        using var cts = new CancellationTokenSource();
         _transitionCts = cts;
         IsTransitionPlaying = true;
 
@@ -210,13 +227,11 @@ public sealed class HorizonService : IDisposable
             {
                 if (cts.Token.IsCancellationRequested) break;
                 double frac = i / (double)steps;
-                // Smooth ease-in-out timing across sunset peak
                 var simTime = startT.AddMinutes((endT - startT).TotalMinutes * frac);
                 var snap = SolarCalculator.Evaluate(simTime, temp);
                 var recipe = ResolveRecipe(snap);
 
                 bool isLast = i == steps;
-                // Sync Windows accent on start, every 3rd step, and finish so taskbar/titlebars glide smoothly without UI lag
                 bool updateAccent = i == 0 || i % 3 == 0 || isLast;
                 await ApplySingleFrameAsync(snap, recipe, isScrubbed: true, force: true, fastFormat: !isLast, allowAccentUpdate: updateAccent, ct: cts.Token);
 
@@ -240,6 +255,8 @@ public sealed class HorizonService : IDisposable
         }
         finally
         {
+            if (ReferenceEquals(_transitionCts, cts))
+                _transitionCts = null;
             IsTransitionPlaying = false;
         }
     }
@@ -263,7 +280,7 @@ public sealed class HorizonService : IDisposable
             return;
         }
 
-        var cts = new CancellationTokenSource();
+        using var cts = new CancellationTokenSource();
         _transitionCts = cts;
         IsTransitionPlaying = true;
         var startRecipe = _lastRenderedRecipe!;
@@ -286,9 +303,13 @@ public sealed class HorizonService : IDisposable
                     await Task.Delay(650, cts.Token);
             }
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+        }
         finally
         {
+            if (ReferenceEquals(_transitionCts, cts))
+                _transitionCts = null;
             IsTransitionPlaying = false;
         }
     }
@@ -305,7 +326,6 @@ public sealed class HorizonService : IDisposable
         bool effectiveLight = !Settings.LockDarkMode && snap.RecommendedLightMode;
         bool inTwilight = Settings.TwilightCrossfadeEnabled && IsInTwilightWindow(snap);
 
-        // Ultra-fine 0.25% precision during twilight crossfades, 5% during steady midday/night
         int blendSteps = inTwilight ? 400 : 20;
         int blendBucket = (int)Math.Round(snap.BlendFactor * blendSteps);
         string sig = $"{snap.PrimaryPhase}_{snap.SecondaryPhase}_{blendBucket}_{Settings.GetGradingSignature()}_{Settings.AccentStyle}_{effectiveLight}_{Settings.SyncAccentColor}_{Settings.ApplyAccentToTaskbarAndTitlebars}_{Settings.KeepAccentedTaskbarInDaylight}";
@@ -322,22 +342,18 @@ public sealed class HorizonService : IDisposable
         {
             Directory.CreateDirectory(AppSettings.DataDir);
             string ext = fastFormat ? ".jpg" : ".png";
-            // Alternate A/B filenames so Windows IDesktopWallpaper runs its native GPU crossfade animation on every step!
             string wpPath = Path.Combine(AppSettings.DataDir, (_useSlotA ? "active_horizon_a" : "active_horizon_b") + ext);
             _useSlotA = !_useSlotA;
 
             string adaptiveHex = recipe.SkyAccentHex;
             await Task.Run(() =>
             {
-                var (bmp, extracted) = Renderer.RenderBitmapWithAccent(recipe, Settings, preview: false);
-                using (bmp)
-                {
-                    adaptiveHex = extracted;
-                    if (fastFormat)
-                        HorizonRenderer.SaveHighQualityJpeg(bmp, wpPath, 97L);
-                    else
-                        HorizonRenderer.SavePng(bmp, wpPath);
-                }
+                var (frame, extracted) = Renderer.RenderFrameWithAccent(recipe, Settings, preview: false);
+                adaptiveHex = extracted;
+                if (fastFormat)
+                    HorizonRenderer.SaveHighQualityJpeg(frame, wpPath, 97);
+                else
+                    HorizonRenderer.SavePng(frame, wpPath);
             }, ct);
 
             string accentHex = ResolveAccentHex(recipe, adaptiveHex);
@@ -345,8 +361,6 @@ public sealed class HorizonService : IDisposable
             WindowsThemeSync.PrepareBeforeWallpaper(Settings);
             WindowsThemeSync.SetWallpaper(wpPath);
 
-            // During rapid twilight crossfades, only push Windows theme broadcast when accent perceptibly shifts (>= 9 delta)
-            // or Light/Dark flips so Explorer/browsers stay silky smooth with zero flicker.
             bool modeChanged = _lastAppliedLightMode != effectiveLight;
             bool accentShifted = AccentColorExtractor.ColorDistance(accentHex, _lastAppliedAccentHex ?? "") >= 9.0;
             bool shouldSyncTheme = allowAccentUpdate && (force && !fastFormat || modeChanged || accentShifted || _lastAppliedAccentHex is null);
@@ -370,9 +384,12 @@ public sealed class HorizonService : IDisposable
             string accentLabel = Settings.AccentStyle == AccentStyle.WindowsNativeAuto ? "Win Auto" : accentHex;
             StatusMessage?.Invoke($"Applied {recipe.DisplayName} ({accentLabel}, {(effectiveLight ? "Light" : "Dark")}){twTag}");
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
+        catch (OperationCanceledException)
         {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            AppLog.Error("Failed to apply Horizon frame.", ex);
             StatusMessage?.Invoke($"Update failed: {ex.Message}");
         }
         finally

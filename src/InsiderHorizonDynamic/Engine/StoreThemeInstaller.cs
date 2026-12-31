@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using InsiderHorizonDynamic.Models;
@@ -32,18 +33,15 @@ public static class StoreThemeInstaller
         if (hasDay && hasNight)
             return (true, true, "Both Insider Horizon 5K source masters are already cached.");
 
-        // 1. Try copying from unpacked Windows Themes folders first (instant)
         TryCopyFromWindowsThemes(ref hasDay, ref hasNight);
         if (hasDay && hasNight)
             return (true, true, "Extracted both Insider Horizon 5K themes from Windows Themes.");
 
-        // 2. Try extracting directly from installed Microsoft Store Appx packages (.deskthemepack CAB)
         if (!hasDay) hasDay = TryExtractFromAppx(DaylightPackageName, CachedDayPath, log);
         if (!hasNight) hasNight = TryExtractFromAppx(NighttimePackageName, CachedNightPath, log);
         if (hasDay && hasNight)
             return (true, true, "Extracted both Insider Horizon 5K themes from installed Store packages.");
 
-        // 3. Auto-install missing official Microsoft Store theme packs via winget (--source msstore)
         if (allowNetworkInstall)
         {
             if (!hasDay)
@@ -62,7 +60,6 @@ public static class StoreThemeInstaller
             if (hasDay && hasNight)
                 return (true, true, "Installed both official Microsoft Store Horizon themes and extracted 5K masters.");
 
-            // Final check in Windows Themes in case Store unpacked them there
             TryCopyFromWindowsThemes(ref hasDay, ref hasNight);
             if (hasDay && hasNight)
                 return (true, true, "Installed and located both Microsoft Store Horizon themes.");
@@ -81,7 +78,10 @@ public static class StoreThemeInstaller
             if (needNight)
                 Process.Start(new ProcessStartInfo($"ms-windows-store://pdp/?ProductId={NighttimeStoreId}") { UseShellExecute = true });
         }
-        catch { }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            AppLog.Warn("Failed to launch Microsoft Store fallback URI.", ex);
+        }
     }
 
     private static void TryCopyFromWindowsThemes(ref bool hasDay, ref bool hasNight)
@@ -92,16 +92,18 @@ public static class StoreThemeInstaller
 
         if (!Directory.Exists(themesRoot)) return;
 
-        foreach (var themeFile in Directory.EnumerateFiles(themesRoot, "*.theme", SearchOption.AllDirectories))
+        foreach (string themeFile in Directory.EnumerateFiles(themesRoot, "*.theme", SearchOption.AllDirectories))
         {
             try
             {
-                var text = File.ReadAllText(themeFile);
+                string text = File.ReadAllText(themeFile);
                 bool isDay = text.Contains("Windows Insider Horizon Theme, daylight", StringComparison.OrdinalIgnoreCase);
                 bool isNight = text.Contains("Windows Insider Horizon Theme, nighttime", StringComparison.OrdinalIgnoreCase);
                 if (!isDay && !isNight) continue;
 
-                var wp = Path.Combine(Path.GetDirectoryName(themeFile)!, "DesktopBackground", "01.jpg");
+                string? themeDir = Path.GetDirectoryName(themeFile);
+                if (themeDir is null) continue;
+                string wp = Path.Combine(themeDir, "DesktopBackground", "01.jpg");
                 if (!File.Exists(wp)) continue;
 
                 if (isDay && !hasDay)
@@ -116,54 +118,66 @@ public static class StoreThemeInstaller
                 }
                 if (hasDay && hasNight) return;
             }
-            catch { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                AppLog.Warn($"Skipping unreadable theme file '{themeFile}'.", ex);
+            }
         }
     }
 
     private static bool TryExtractFromAppx(string packageName, string destJpgPath, Action<string>? log)
     {
+        string? installLoc = QueryAppxInstallLocation(packageName);
+        if (string.IsNullOrWhiteSpace(installLoc)) return false;
+
+        string packPath = Path.Combine(installLoc, "Theme", "theme.deskthemepack");
+        if (!File.Exists(packPath)) return false;
+
+        string tmpDir = Path.Combine(Path.GetTempPath(), "ihd_extract_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpDir);
         try
         {
-            string? installLoc = QueryAppxInstallLocation(packageName);
-            if (string.IsNullOrWhiteSpace(installLoc)) return false;
+            var (exitCode, _, _) = RunProcessWithDrainedStreams(
+                "expand.exe",
+                [packPath, "-F:*.jpg", tmpDir],
+                timeoutMs: 15000);
 
-            string packPath = Path.Combine(installLoc, "Theme", "theme.deskthemepack");
-            if (!File.Exists(packPath)) return false;
-
-            string tmpDir = Path.Combine(Path.GetTempPath(), "ihd_extract_" + Guid.NewGuid().ToString("N")[..8]);
-            Directory.CreateDirectory(tmpDir);
-            try
+            if (exitCode != 0)
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "expand.exe",
-                    Arguments = $"\"{packPath}\" -F:*.jpg \"{tmpDir}\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
-                };
-                using var proc = Process.Start(psi);
-                proc?.WaitForExit(15000);
-
-                var extracted = Directory.EnumerateFiles(tmpDir, "*.jpg", SearchOption.AllDirectories)
-                    .OrderByDescending(f => new FileInfo(f).Length)
-                    .FirstOrDefault();
-
-                if (extracted is not null && File.Exists(extracted))
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(destJpgPath)!);
-                    File.Copy(extracted, destJpgPath, overwrite: true);
-                    log?.Invoke($"Extracted 5K wallpaper from {packageName}");
-                    return true;
-                }
+                AppLog.Warn($"expand.exe exited with code {exitCode} for '{packPath}'.");
+                return false;
             }
-            finally
+
+            string? extracted = Directory.EnumerateFiles(tmpDir, "*.jpg", SearchOption.AllDirectories)
+                .OrderByDescending(f => new FileInfo(f).Length)
+                .FirstOrDefault();
+
+            if (extracted is not null && File.Exists(extracted))
             {
-                try { Directory.Delete(tmpDir, recursive: true); } catch { }
+                string? destDir = Path.GetDirectoryName(destJpgPath);
+                if (!string.IsNullOrEmpty(destDir))
+                    Directory.CreateDirectory(destDir);
+                File.Copy(extracted, destJpgPath, overwrite: true);
+                log?.Invoke($"Extracted 5K wallpaper from {packageName}");
+                return true;
             }
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        {
+            AppLog.Warn($"Failed to extract theme from package '{packageName}'.", ex);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tmpDir))
+                    Directory.Delete(tmpDir, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                AppLog.Warn($"Could not clean up temp extract dir '{tmpDir}'.", ex);
+            }
+        }
 
         return false;
     }
@@ -172,23 +186,18 @@ public static class StoreThemeInstaller
     {
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -NonInteractive -Command \"(Get-AppxPackage -Name '{packageName}' -ErrorAction SilentlyContinue | Select-Object -First 1).InstallLocation\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null) return null;
-            string output = proc.StandardOutput.ReadToEnd().Trim();
-            proc.WaitForExit(10000);
-            return string.IsNullOrWhiteSpace(output) ? null : output;
+            string cmd = $"(Get-AppxPackage -Name '{packageName.Replace("'", "''", StringComparison.Ordinal)}' -ErrorAction SilentlyContinue | Select-Object -First 1).InstallLocation";
+            var (_, stdout, _) = RunProcessWithDrainedStreams(
+                "powershell.exe",
+                ["-NoProfile", "-NonInteractive", "-Command", cmd],
+                timeoutMs: 10000);
+
+            string trimmed = stdout.Trim();
+            return string.IsNullOrWhiteSpace(trimmed) ? null : trimmed;
         }
-        catch
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
+            AppLog.Warn($"Failed to query Appx install location for '{packageName}'.", ex);
             return null;
         }
     }
@@ -197,24 +206,64 @@ public static class StoreThemeInstaller
     {
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "winget.exe",
-                Arguments = $"install --id {productId} --source msstore --accept-source-agreements --accept-package-agreements --silent",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null) return false;
-            proc.WaitForExit(90000);
-            log?.Invoke($"winget msstore install {productId} exited with code {proc.ExitCode}");
-            return proc.ExitCode == 0;
+            var (exitCode, _, stderr) = RunProcessWithDrainedStreams(
+                "winget.exe",
+                ["install", "--id", productId, "--source", "msstore", "--accept-source-agreements", "--accept-package-agreements", "--silent"],
+                timeoutMs: 90000);
+
+            log?.Invoke($"winget msstore install {productId} exited with code {exitCode}");
+            if (exitCode != 0 && !string.IsNullOrWhiteSpace(stderr))
+                AppLog.Warn($"winget stderr for {productId}: {stderr.Trim()}");
+            return exitCode == 0;
         }
-        catch
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
+            AppLog.Warn($"Failed to invoke winget for Store product '{productId}'.", ex);
             return false;
         }
+    }
+
+    /// <summary>
+    /// Runs a child process with ArgumentList and drains stdout/stderr concurrently to avoid pipe deadlocks.
+    /// </summary>
+    private static (int ExitCode, string StdOut, string StdErr) RunProcessWithDrainedStreams(
+        string fileName,
+        IReadOnlyList<string> args,
+        int timeoutMs)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = fileName,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (string arg in args)
+            psi.ArgumentList.Add(arg);
+
+        using var proc = Process.Start(psi);
+        if (proc is null)
+            return (-1, string.Empty, "Process failed to start.");
+
+        Task<string> outTask = proc.StandardOutput.ReadToEndAsync();
+        Task<string> errTask = proc.StandardError.ReadToEndAsync();
+
+        if (!proc.WaitForExit(timeoutMs))
+        {
+            try
+            {
+                proc.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+            {
+                AppLog.Warn($"Failed to terminate timed-out process '{fileName}'.", ex);
+            }
+            return (-1, string.Empty, $"Timed out after {timeoutMs} ms.");
+        }
+
+        string stdout = outTask.GetAwaiter().GetResult();
+        string stderr = errTask.GetAwaiter().GetResult();
+        return (proc.ExitCode, stdout, stderr);
     }
 }
