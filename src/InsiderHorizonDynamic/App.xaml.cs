@@ -61,7 +61,7 @@ public partial class App : System.Windows.Application
 
         if (e.Args.Contains("--version", StringComparer.OrdinalIgnoreCase) || e.Args.Contains("-V"))
         {
-            Console.WriteLine("1.1.0");
+            Console.WriteLine($"1.1.1 (.NET {Environment.Version})");
             Shutdown(0);
             return;
         }
@@ -100,10 +100,7 @@ public partial class App : System.Windows.Application
 
         if (e.Args.Contains("--apply-once", StringComparer.OrdinalIgnoreCase))
         {
-            var settings = AppSettings.Load();
-            using var svc = new HorizonService(settings);
-            svc.ApplyLiveAsync(force: true).GetAwaiter().GetResult();
-            Shutdown(0);
+            _ = RunApplyOnceAndExitAsync();
             return;
         }
 
@@ -133,6 +130,22 @@ public partial class App : System.Windows.Application
         bool startInTray = e.Args.Contains("--tray", StringComparer.OrdinalIgnoreCase);
         if (!startInTray)
             ShowControlWindow();
+    }
+
+    private async Task RunApplyOnceAndExitAsync()
+    {
+        try
+        {
+            var settings = AppSettings.Load();
+            using var svc = new HorizonService(settings);
+            await svc.ApplyLiveAsync(force: true);
+            Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            WriteCrashLog("ApplyOnce", ex);
+            Shutdown(1);
+        }
     }
 
     private void StartShowWindowListener(CancellationToken ct)

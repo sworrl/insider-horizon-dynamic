@@ -1,6 +1,6 @@
 param(
-    [string]$Version = "1.1.0",
-    [string]$Notes = "Insider Horizon Dynamic v1.1.0: automatic Microsoft Store installer & .deskthemepack 5K extractor for both official Insider Horizon themes (9MZCR966GB9J / 9NT4725Q8N9H), Apple-style dusk/dawn micro-crossfades, live Windows 11 auto-accent syncing, and Gantry SHA-256 launcher/updater.",
+    [string]$Version = "1.1.1",
+    [string]$Notes = "Insider Horizon Dynamic v1.1.1: Multi-targets .NET 11, .NET 10 LTS, and .NET 8 LTS with LatestMajor roll-forward so the 475 KB single-file release binary runs automatically on the newest installed .NET Desktop Runtime (.NET 8, 9, 10, or 11).",
     [switch]$PublishGitHub
 )
 
@@ -15,8 +15,11 @@ $Tag = "v$Version"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force -Path $DistDir, $StageDotnet | Out-Null
 
-Write-Host "1/4 Publishing single-file InsiderHorizonDynamic.exe ($Version)..."
-dotnet publish $ProjPath -c Release -r win-x64 --no-self-contained `
+Write-Host "1/4 Verifying multi-target build (net11.0-windows, net10.0-windows, net8.0-windows) & publishing universal single-file InsiderHorizonDynamic.exe ($Version)..."
+dotnet build $ProjPath -c Release --nologo
+if ($LASTEXITCODE -ne 0) { throw "dotnet multi-target build failed ($LASTEXITCODE)" }
+
+dotnet publish $ProjPath -f net8.0-windows -c Release -r win-x64 --no-self-contained `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
     -p:DebugType=none `

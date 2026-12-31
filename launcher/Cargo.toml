@@ -1,6 +1,6 @@
 [package]
 name = "insider-horizon-launcher"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "Gantry suite launcher, Windows system tray daemon, and SHA-256 verified auto-updater for Insider Horizon Dynamic"
