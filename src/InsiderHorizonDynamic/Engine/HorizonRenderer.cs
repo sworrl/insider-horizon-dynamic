@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -10,21 +11,25 @@ public sealed class HorizonSceneData
     public required int Width { get; init; }
     public required int Height { get; init; }
     public required int MaxSkyY { get; init; }
-    public required byte[] DayBgr { get; init; }
-    public required byte[] NightBgr { get; init; }
+    public required int MinRibbonY { get; init; }
+    public required byte[] DayRibbonBgr { get; init; }      // Width * (Height - MinRibbonY) * 3
+    public required byte[] NightRibbonBgr { get; init; }    // Width * (Height - MinRibbonY) * 3
     public required float[] HorizonY { get; init; }
-    public required float[] CloudDensity { get; init; }
-    public required float[] CloudUnderlit { get; init; }
-    public required float[] StarRgb { get; init; }
+    public required byte[] CloudDensity { get; init; }      // 0..255 (4x smaller than float[])
+    public required byte[] CloudUnderlit { get; init; }     // 0..255 (4x smaller than float[])
+    public required StarPixel[] Stars { get; init; }        // Sparse stars only (~250x-1000x smaller than float[W*H*3])
 }
 
 /// <summary>
-/// Pure WPF/WIC 5K OLED solar grading engine with zero GDI+/System.Drawing dependencies.
+/// Low-memory pure WPF/WIC OLED solar grading engine with zero GDI+/System.Drawing dependencies.
+/// Uses compact byte masks, sparse star pixels, cropped ribbon buffers, pooled scratch memory,
+/// and native monitor resolution scaling.
 /// </summary>
 public sealed class HorizonRenderer
 {
     private readonly Lock _loadLock = new();
     private HorizonSceneData? _fullScene;
+    private int _fullSceneTargetWidth = -1;
     private HorizonSceneData? _previewScene;
 
     public static (string DayPath, string NightPath) ResolveSourceImages()
@@ -57,13 +62,17 @@ public sealed class HorizonRenderer
             $"Microsoft Store pages were opened (Daylight: {StoreThemeInstaller.DaylightStoreId}, Nighttime: {StoreThemeInstaller.NighttimeStoreId}).");
     }
 
-    public HorizonSceneData GetFullScene()
+    public HorizonSceneData GetFullScene(bool useNativeDisplayResolution = true)
     {
+        int targetW = useNativeDisplayResolution ? WindowsThemeSync.GetMaxMonitorPhysicalWidth() : 0;
         lock (_loadLock)
         {
-            if (_fullScene is not null) return _fullScene;
+            if (_fullScene is not null && _fullSceneTargetWidth == targetW)
+                return _fullScene;
+
             var (dayPath, nightPath) = ResolveSourceImages();
-            _fullScene = BuildSceneData(dayPath, nightPath, targetWidth: 0);
+            _fullScene = BuildSceneData(dayPath, nightPath, targetWidth: targetW);
+            _fullSceneTargetWidth = targetW;
             return _fullScene;
         }
     }
@@ -72,21 +81,39 @@ public sealed class HorizonRenderer
     {
         lock (_loadLock)
         {
-            if (_previewScene is not null && _previewScene.Width == width) return _previewScene;
+            if (_previewScene is not null && _previewScene.Width == width)
+                return _previewScene;
+
             var (dayPath, nightPath) = ResolveSourceImages();
             _previewScene = BuildSceneData(dayPath, nightPath, targetWidth: width);
             return _previewScene;
         }
     }
 
-    /// <summary>
-    /// Drops the cached 5K scene buffers (~235 MB) when idling in the tray outside twilight crossfades.
-    /// </summary>
     public void ReleaseFullScene()
     {
         lock (_loadLock)
         {
             _fullScene = null;
+            _fullSceneTargetWidth = -1;
+        }
+    }
+
+    public void ReleasePreviewScene()
+    {
+        lock (_loadLock)
+        {
+            _previewScene = null;
+        }
+    }
+
+    public void ReleaseAllCaches()
+    {
+        lock (_loadLock)
+        {
+            _fullScene = null;
+            _fullSceneTargetWidth = -1;
+            _previewScene = null;
         }
     }
 
@@ -95,7 +122,7 @@ public sealed class HorizonRenderer
         var (dayBgr, w, h) = LoadBgr24ViaWic(dayPath, targetWidth, targetHeight: 0);
         var (nightBgr, _, _) = LoadBgr24ViaWic(nightPath, w, h);
 
-        // 1. Sub-pixel horizon curve detection using the steep sky -> glowing ribbon rim discontinuity in Night.G
+        // 1. Sub-pixel horizon curve detection using Night.G discontinuity
         float[] rawHy = new float[w];
         int yMinScan = Math.Max(4, (int)(h * 0.10));
         int yMaxScan = Math.Min(h - 5, (int)(h * 0.56));
@@ -154,6 +181,8 @@ public sealed class HorizonRenderer
 
         float[] smoothHy = new float[w];
         int hRad = Math.Max(2, (int)Math.Round(5.0 * w / 5000.0));
+        float minHy = h;
+        float maxHy = 0;
         for (int x = 0; x < w; x++)
         {
             double acc = 0, wSum = 0;
@@ -164,126 +193,216 @@ public sealed class HorizonRenderer
                 acc += rawHy[xx] * wt;
                 wSum += wt;
             }
-            smoothHy[x] = (float)(acc / wSum);
+            float val = (float)(acc / wSum);
+            smoothHy[x] = val;
+            if (val < minHy) minHy = val;
+            if (val > maxHy) maxHy = val;
         }
 
-        int maxSkyY = Math.Min(h, (int)Math.Ceiling(smoothHy.Max()) + 16);
+        int maxSkyY = Math.Min(h, (int)Math.Ceiling(maxHy) + 16);
+        int minRibbonY = Math.Max(0, (int)Math.Floor(minHy) - 4);
+        int skyCount = w * maxSkyY;
 
-        // 2. Cloud Density extraction from DAY sky R channel
-        float[] rawCloud = new float[w * maxSkyY];
-        Parallel.For(0, maxSkyY, y =>
+        byte[] cloudDensity = new byte[skyCount];
+        byte[] cloudUnderlit = new byte[skyCount];
+        List<StarPixel> starList = [];
+
+        // Rent single reusable float scratch buffers instead of allocating 9 LOH float[] arrays at once.
+        float[] bufA = ArrayPool<float>.Shared.Rent(skyCount);
+        float[] bufB = ArrayPool<float>.Shared.Rent(skyCount);
+        float[] bufTmp = ArrayPool<float>.Shared.Rent(skyCount);
+        byte[] starExcess = ArrayPool<byte>.Shared.Rent(skyCount * 3);
+        try
         {
-            int row = y * w;
-            for (int x = 0; x < w; x++)
+            // 2. Cloud Density + Underlit mask (stored compactly as byte[0..255])
+            Parallel.For(0, maxSkyY, y =>
             {
-                if (y > smoothHy[x] + 4f) continue;
-                int idx = (row + x) * 3;
-                float r = dayBgr[idx + 2];
-                float g = dayBgr[idx + 1];
-                float b = dayBgr[idx];
-                float cR = Math.Clamp((r - 2.5f) / 182f, 0f, 1f);
-                float wisp = Math.Clamp(((g + b) * 0.5f - (132f + (x / (float)w) * 36f)) / 95f, 0f, 1f) * 0.16f;
-                rawCloud[row + x] = Math.Clamp(MathF.Pow(cR, 0.84f) + wisp * (1f - cR), 0f, 1f);
+                int row = y * w;
+                for (int x = 0; x < w; x++)
+                {
+                    if (y > smoothHy[x] + 4f)
+                    {
+                        bufA[row + x] = 0f;
+                        continue;
+                    }
+                    int idx = (row + x) * 3;
+                    float r = dayBgr[idx + 2];
+                    float g = dayBgr[idx + 1];
+                    float b = dayBgr[idx];
+                    float cR = Math.Clamp((r - 2.5f) / 182f, 0f, 1f);
+                    float wisp = Math.Clamp(((g + b) * 0.5f - (132f + (x / (float)w) * 36f)) / 95f, 0f, 1f) * 0.16f;
+                    bufA[row + x] = Math.Clamp(MathF.Pow(cR, 0.84f) + wisp * (1f - cR), 0f, 1f);
+                }
+            });
+
+            BoxBlur2DInto(bufA, bufTmp, bufB, w, maxSkyY, Math.Max(1, (int)Math.Round(2.0 * w / 5000.0)));
+
+            int gradSpan = Math.Max(2, (int)Math.Round(10.0 * w / 5000.0));
+            Parallel.For(0, maxSkyY, y =>
+            {
+                int row = y * w;
+                int yUp = Math.Max(0, y - gradSpan);
+                int yDn = Math.Min(maxSkyY - 1, y + gradSpan);
+                for (int x = 0; x < w; x++)
+                {
+                    float c = bufB[row + x];
+                    cloudDensity[row + x] = ToByte(c);
+                    if (c <= 0.001f)
+                    {
+                        cloudUnderlit[row + x] = 0;
+                        continue;
+                    }
+                    float cAbove = bufB[yUp * w + x];
+                    float cBelow = bufB[yDn * w + x];
+                    float bottomEdge = Math.Clamp((cAbove - cBelow) * 1.9f + 0.45f, 0f, 1f);
+                    float thinGlow = 1f - 0.55f * c * c;
+                    cloudUnderlit[row + x] = ToByte(Math.Clamp(bottomEdge * 0.65f + thinGlow * 0.45f, 0f, 1f));
+                }
+            });
+
+            // 3. Sparse Starfield extraction: process R, G, B channels sequentially using the same pooled buffers!
+            int starBlurRad = Math.Max(3, (int)Math.Round(7.0 * w / 5000.0));
+            for (int ch = 0; ch < 3; ch++)
+            {
+                int bgrOffset = 2 - ch; // 0->R(2), 1->G(1), 2->B(0)
+                Parallel.For(0, maxSkyY, y =>
+                {
+                    int row = y * w;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int sampleY = y > smoothHy[x] - 6f ? Math.Max(0, (int)smoothHy[x] - 8) : y;
+                        bufA[row + x] = nightBgr[(sampleY * w + x) * 3 + bgrOffset];
+                    }
+                });
+
+                BoxBlur2DInto(bufA, bufTmp, bufB, w, maxSkyY, starBlurRad);
+
+                Parallel.For(0, maxSkyY, y =>
+                {
+                    int row = y * w;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int p = row + x;
+                        float diff = bufA[p] - bufB[p];
+                        starExcess[p * 3 + ch] = diff > 0f ? (byte)Math.Clamp((int)MathF.Round(diff), 0, 255) : (byte)0;
+                    }
+                });
             }
-        });
 
-        float[] cloudDensity = BoxBlur2D(rawCloud, w, maxSkyY, Math.Max(1, (int)Math.Round(2.0 * w / 5000.0)));
+            for (int y = 0; y < maxSkyY; y++)
+            {
+                int row = y * w;
+                for (int x = 0; x < w; x++)
+                {
+                    if (y > smoothHy[x] - 10f) continue;
+                    int p = row + x;
+                    int o = p * 3;
+                    float dR = starExcess[o];
+                    float dG = starExcess[o + 1];
+                    float dB = starExcess[o + 2];
+                    float peak = Math.Max(dR, Math.Max(dG, dB));
+                    if (peak <= 9.5f) continue;
 
-        float[] cloudUnderlit = new float[w * maxSkyY];
-        int gradSpan = Math.Max(2, (int)Math.Round(10.0 * w / 5000.0));
-        Parallel.For(0, maxSkyY, y =>
+                    float gate = Smoothstep(9.5f, 24f, peak);
+                    float cloudNorm = cloudDensity[p] / 255f;
+                    float cloudMask = 1f - Math.Clamp(cloudNorm * 1.4f, 0f, 0.85f);
+                    float scale = gate * cloudMask;
+                    byte sr = (byte)Math.Clamp((int)MathF.Round(dR * scale), 0, 255);
+                    byte sg = (byte)Math.Clamp((int)MathF.Round(dG * scale), 0, 255);
+                    byte sb = (byte)Math.Clamp((int)MathF.Round(dB * scale), 0, 255);
+                    if (sr + sg + sb > 0 && x <= ushort.MaxValue && y <= ushort.MaxValue)
+                        starList.Add(new StarPixel((ushort)x, (ushort)y, sr, sg, sb));
+                }
+            }
+        }
+        finally
         {
-            int row = y * w;
-            int yUp = Math.Max(0, y - gradSpan);
-            int yDn = Math.Min(maxSkyY - 1, y + gradSpan);
-            for (int x = 0; x < w; x++)
-            {
-                float c = cloudDensity[row + x];
-                if (c <= 0.001f) continue;
-                float cAbove = cloudDensity[yUp * w + x];
-                float cBelow = cloudDensity[yDn * w + x];
-                float bottomEdge = Math.Clamp((cAbove - cBelow) * 1.9f + 0.45f, 0f, 1f);
-                float thinGlow = 1f - 0.55f * c * c;
-                cloudUnderlit[row + x] = Math.Clamp(bottomEdge * 0.65f + thinGlow * 0.45f, 0f, 1f);
-            }
-        });
+            ArrayPool<float>.Shared.Return(bufA);
+            ArrayPool<float>.Shared.Return(bufB);
+            ArrayPool<float>.Shared.Return(bufTmp);
+            ArrayPool<byte>.Shared.Return(starExcess);
+        }
 
-        // 3. Real Starfield extraction from NIGHT sky via separable local background subtraction
-        float[] ngtR = new float[w * maxSkyY];
-        float[] ngtG = new float[w * maxSkyY];
-        float[] ngtB = new float[w * maxSkyY];
-        Parallel.For(0, maxSkyY, y =>
-        {
-            int row = y * w;
-            for (int x = 0; x < w; x++)
-            {
-                int sampleY = y > smoothHy[x] - 6f ? Math.Max(0, (int)smoothHy[x] - 8) : y;
-                int sIdx = (sampleY * w + x) * 3;
-                ngtB[row + x] = nightBgr[sIdx];
-                ngtG[row + x] = nightBgr[sIdx + 1];
-                ngtR[row + x] = nightBgr[sIdx + 2];
-            }
-        });
-
-        int starBlurRad = Math.Max(3, (int)Math.Round(7.0 * w / 5000.0));
-        float[] bgR = BoxBlur2D(ngtR, w, maxSkyY, starBlurRad);
-        float[] bgG = BoxBlur2D(ngtG, w, maxSkyY, starBlurRad);
-        float[] bgB = BoxBlur2D(ngtB, w, maxSkyY, starBlurRad);
-
-        float[] starRgb = new float[w * maxSkyY * 3];
-        Parallel.For(0, maxSkyY, y =>
-        {
-            int row = y * w;
-            for (int x = 0; x < w; x++)
-            {
-                if (y > smoothHy[x] - 10f) continue;
-                int p = row + x;
-                float dR = Math.Max(0f, ngtR[p] - bgR[p]);
-                float dG = Math.Max(0f, ngtG[p] - bgG[p]);
-                float dB = Math.Max(0f, ngtB[p] - bgB[p]);
-                float peak = Math.Max(dR, Math.Max(dG, dB));
-                if (peak <= 9.5f) continue;
-                float gate = Smoothstep(9.5f, 24f, peak);
-                float cloudMask = 1f - Math.Clamp(cloudDensity[p] * 1.4f, 0f, 0.85f);
-                float scale = (gate * cloudMask) / 255f;
-                int o = p * 3;
-                starRgb[o] = dR * scale;
-                starRgb[o + 1] = dG * scale;
-                starRgb[o + 2] = dB * scale;
-            }
-        });
+        // 4. Crop ribbon-only BGR buffers (EvalSky never reads DayBgr or NightBgr)
+        int ribbonRows = h - minRibbonY;
+        int ribbonBytes = ribbonRows * w * 3;
+        int srcStart = minRibbonY * w * 3;
+        byte[] dayRibbon = new byte[ribbonBytes];
+        byte[] nightRibbon = new byte[ribbonBytes];
+        Buffer.BlockCopy(dayBgr, srcStart, dayRibbon, 0, ribbonBytes);
+        Buffer.BlockCopy(nightBgr, srcStart, nightRibbon, 0, ribbonBytes);
 
         return new HorizonSceneData
         {
             Width = w,
             Height = h,
             MaxSkyY = maxSkyY,
-            DayBgr = dayBgr,
-            NightBgr = nightBgr,
+            MinRibbonY = minRibbonY,
+            DayRibbonBgr = dayRibbon,
+            NightRibbonBgr = nightRibbon,
             HorizonY = smoothHy,
             CloudDensity = cloudDensity,
             CloudUnderlit = cloudUnderlit,
-            StarRgb = starRgb
+            Stars = [.. starList]
         };
     }
 
     public (RenderedFrame Frame, string AdaptiveAccentHex) RenderFrameWithAccent(SolarPhaseRecipe baseRecipe, AppSettings settings, bool preview)
     {
-        var scene = preview ? GetPreviewScene() : GetFullScene();
-        var frame = RenderFrame(scene, baseRecipe, settings);
+        ArgumentNullException.ThrowIfNull(settings);
+        var scene = preview ? GetPreviewScene() : GetFullScene(settings.UseNativeDisplayResolution);
+        var frame = RenderFrame(scene, baseRecipe, settings, lowCpuPriority: false);
         string adaptiveHex = AccentColorExtractor.ExtractAdaptiveAccentHex(frame, scene.HorizonY);
         return (frame, adaptiveHex);
     }
 
     public RenderedFrame RenderFrame(SolarPhaseRecipe baseRecipe, AppSettings settings, bool preview)
     {
-        var scene = preview ? GetPreviewScene() : GetFullScene();
-        return RenderFrame(scene, baseRecipe, settings);
+        ArgumentNullException.ThrowIfNull(settings);
+        var scene = preview ? GetPreviewScene() : GetFullScene(settings.UseNativeDisplayResolution);
+        return RenderFrame(scene, baseRecipe, settings, lowCpuPriority: false);
     }
 
-    public static RenderedFrame RenderFrame(HorizonSceneData scene, SolarPhaseRecipe baseRecipe, AppSettings settings)
+    /// <summary>
+    /// Renders directly into a pooled BGR24 buffer, extracts the adaptive accent, saves atomically to disk,
+    /// and returns the buffer immediately so background wallpaper ticks allocate zero LOH memory.
+    /// </summary>
+    public string RenderAndSave(SolarPhaseRecipe baseRecipe, AppSettings settings, string outputPath, bool saveJpeg, int jpegQuality = 97)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var scene = GetFullScene(settings.UseNativeDisplayResolution);
+        int byteCount = scene.Width * scene.Height * 3;
+        byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount);
+        try
+        {
+            var frame = RenderFrameInto(scene, baseRecipe, settings, rented, lowCpuPriority: true);
+            string accent = AccentColorExtractor.ExtractAdaptiveAccentHex(frame, scene.HorizonY);
+            if (saveJpeg)
+                SaveHighQualityJpeg(frame, outputPath, jpegQuality);
+            else
+                SavePng(frame, outputPath);
+            return accent;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    public static RenderedFrame RenderFrame(HorizonSceneData scene, SolarPhaseRecipe baseRecipe, AppSettings settings, bool lowCpuPriority = false)
     {
         ArgumentNullException.ThrowIfNull(scene);
+        byte[] output = new byte[scene.Width * scene.Height * 3];
+        return RenderFrameInto(scene, baseRecipe, settings, output, lowCpuPriority);
+    }
+
+    private static RenderedFrame RenderFrameInto(
+        HorizonSceneData scene,
+        SolarPhaseRecipe baseRecipe,
+        AppSettings settings,
+        byte[] output,
+        bool lowCpuPriority)
+    {
         ArgumentNullException.ThrowIfNull(baseRecipe);
         ArgumentNullException.ThrowIfNull(settings);
 
@@ -292,7 +411,6 @@ public sealed class HorizonRenderer
         int w = scene.Width;
         int h = scene.Height;
         int stride = w * 3;
-        byte[] output = new byte[stride * h];
 
         float vibranceScale = (float)Math.Clamp(settings.Vibrance, 0.4, 1.8);
         float oledScale = (float)Math.Clamp(settings.OledDepth, 0.4, 1.8);
@@ -304,7 +422,12 @@ public sealed class HorizonRenderer
         float rimScale2 = 16f * (h / 2813f);
         float wrapScale = 3.2f * (h / 2813f);
 
-        Parallel.For(0, h, y =>
+        var pOpts = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = lowCpuPriority ? Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2)) : Environment.ProcessorCount
+        };
+
+        Parallel.For(0, h, pOpts, y =>
         {
             int rowOff = y * stride;
 
@@ -329,7 +452,7 @@ public sealed class HorizonRenderer
                         EvalSky(scene, recipe, x, Math.Max(0, (int)hy - 3), hy, invW, maxValleyY, oledScale, glowScale, out float wr, out float wg, out float wb);
                         rr = Lerp(rr, MathF.Max(rr, wr * 0.95f + rr * 0.35f), wrap);
                         rg = Lerp(rg, MathF.Max(rg, wg * 0.95f + rg * 0.35f), wrap);
-                        rb = Lerp(rb, MathF.Max(rb, wb * 0.95f + rb * 0.35f), wrap);
+                        rb = Lerp(rb, MathF.Max(rb, wb * 0.95f + wb * 0.35f), wrap);
                     }
                 }
 
@@ -344,6 +467,31 @@ public sealed class HorizonRenderer
                 output[o + 2] = ToByte(fr + dither);
             }
         });
+
+        // Composite sparse real starfield only on actual star pixels (skips >99% of sky pixels)
+        if (recipe.StarStrength > 0.005f && scene.Stars.Length > 0)
+        {
+            float baseScale = recipe.StarStrength * 1.15f;
+            float minElevDenom = Math.Max(320f * (h / 2813f), 1f);
+            for (int i = 0; i < scene.Stars.Length; i++)
+            {
+                StarPixel st = scene.Stars[i];
+                if (st.X >= w || st.Y >= h) continue;
+                float hy = scene.HorizonY[st.X];
+                if (st.Y > hy - 2f) continue;
+
+                float contourElev = Math.Clamp((hy - st.Y) / Math.Max(minElevDenom, hy), 0f, 1f);
+                float absElev = Math.Clamp((maxValleyY - st.Y) / maxValleyY, 0f, 1f);
+                float elev = 0.56f * absElev + 0.44f * contourElev;
+                float k = baseScale * Smoothstep(0.06f, 0.36f, elev);
+                if (k <= 0.001f) continue;
+
+                int o = st.Y * stride + st.X * 3;
+                output[o] = (byte)Math.Clamp((int)MathF.Round(output[o] + st.B * k), 0, 255);
+                output[o + 1] = (byte)Math.Clamp((int)MathF.Round(output[o + 1] + st.G * k), 0, 255);
+                output[o + 2] = (byte)Math.Clamp((int)MathF.Round(output[o + 2] + st.R * k), 0, 255);
+            }
+        }
 
         return new RenderedFrame(w, h, output);
     }
@@ -406,9 +554,10 @@ public sealed class HorizonRenderer
         var decoder = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
         BitmapSource src = decoder.Frames[0];
 
-        if (targetWidth > 0 && (src.PixelWidth != targetWidth || (targetHeight > 0 && src.PixelHeight != targetHeight)))
+        if (targetWidth > 0 && targetWidth < src.PixelWidth || (targetHeight > 0 && src.PixelHeight != targetHeight))
         {
-            double sx = targetWidth / (double)src.PixelWidth;
+            int effW = targetWidth > 0 ? Math.Min(targetWidth, src.PixelWidth) : src.PixelWidth;
+            double sx = effW / (double)src.PixelWidth;
             double sy = targetHeight > 0 ? targetHeight / (double)src.PixelHeight : sx;
             src = new TransformedBitmap(src, new ScaleTransform(sx, sy));
         }
@@ -443,17 +592,9 @@ public sealed class HorizonRenderer
         float absElev = Math.Clamp((maxValleyY - y) / maxValleyY, 0f, 1f);
         float elev = 0.56f * absElev + 0.44f * contourElev;
 
-        RgbF sky;
-        if (elev < r.MidStop)
-        {
-            float t = Smoothstep(0f, r.MidStop, elev);
-            sky = RgbF.Lerp(r.SkyHorizon, r.SkyMid, t);
-        }
-        else
-        {
-            float t = Smoothstep(r.MidStop, 1f, elev);
-            sky = RgbF.Lerp(r.SkyMid, r.SkyZenith, t);
-        }
+        RgbF sky = elev < r.MidStop
+            ? RgbF.Lerp(r.SkyHorizon, r.SkyMid, Smoothstep(0f, r.MidStop, elev))
+            : RgbF.Lerp(r.SkyMid, r.SkyZenith, Smoothstep(r.MidStop, 1f, elev));
 
         if (!r.IsLightMode && oledScale > 0.5f)
         {
@@ -473,8 +614,7 @@ public sealed class HorizonRenderer
         if (r.AuroraStrength > 0.005f)
         {
             float wave1 = MathF.Sin(u * 5.8f + 0.6f) * 0.12f + MathF.Sin(u * 11.5f - 1.2f) * 0.05f;
-            float bandCenter = 0.52f + wave1;
-            float bandDist = (elev - bandCenter) / 0.16f;
+            float bandDist = (elev - (0.52f + wave1)) / 0.16f;
             float curtain = MathF.Exp(-bandDist * bandDist);
             float shimmer = 0.72f + 0.28f * MathF.Sin(u * 26f + elev * 14f);
             float sideFade = Smoothstep(0.02f, 0.25f, u) * Smoothstep(0.98f, 0.58f, u);
@@ -489,33 +629,16 @@ public sealed class HorizonRenderer
         int sy = Math.Clamp(y, 0, scene.MaxSkyY - 1);
         int p = sy * scene.Width + x;
 
-        if (r.StarStrength > 0.005f)
-        {
-            int so = p * 3;
-            float stR = scene.StarRgb[so];
-            float stG = scene.StarRgb[so + 1];
-            float stB = scene.StarRgb[so + 2];
-            if (stR + stG + stB > 0.001f)
-            {
-                float horizonAtten = Smoothstep(0.06f, 0.36f, elev);
-                float k = r.StarStrength * horizonAtten * 1.15f;
-                sky = new RgbF(sky.R + stR * k, sky.G + stG * k, sky.B + stB * k);
-            }
-        }
-
-        float cDens = scene.CloudDensity[p] * r.CloudOpacity;
+        float cDens = (scene.CloudDensity[p] / 255f) * r.CloudOpacity;
         if (cDens > 0.002f)
         {
-            float under = scene.CloudUnderlit[p];
+            float under = scene.CloudUnderlit[p] / 255f;
             float sunBoost = Math.Clamp(lobe * 1.35f + (1f - elev) * 0.45f * r.CloudWarmth, 0f, 1f);
             float litMix = Math.Clamp(under * 0.72f + sunBoost * 0.55f, 0f, 1f);
 
             RgbF cloudCol = RgbF.Lerp(r.CloudShadowColor, r.CloudLitColor, litMix);
             if (r.CloudWarmth > 0.4f)
-            {
-                float rimGlow = under * sunBoost * r.CloudWarmth * 0.35f * glowScale;
-                cloudCol += r.SunGlowColor * rimGlow;
-            }
+                cloudCol += r.SunGlowColor * (under * sunBoost * r.CloudWarmth * 0.35f * glowScale);
 
             float alpha = Math.Clamp(cDens * (0.88f + 0.12f * litMix), 0f, 0.96f);
             sky = RgbF.Lerp(sky, cloudCol, alpha);
@@ -541,14 +664,15 @@ public sealed class HorizonRenderer
         out float outG,
         out float outB)
     {
-        int idx = (y * scene.Width + x) * 3;
-        float dB = scene.DayBgr[idx] / 255f;
-        float dG = scene.DayBgr[idx + 1] / 255f;
-        float dR = scene.DayBgr[idx + 2] / 255f;
+        int ry = Math.Max(0, y - scene.MinRibbonY);
+        int idx = (ry * scene.Width + x) * 3;
+        float dB = scene.DayRibbonBgr[idx] / 255f;
+        float dG = scene.DayRibbonBgr[idx + 1] / 255f;
+        float dR = scene.DayRibbonBgr[idx + 2] / 255f;
 
-        float nB = scene.NightBgr[idx] / 255f;
-        float nG = scene.NightBgr[idx + 1] / 255f;
-        float nR = scene.NightBgr[idx + 2] / 255f;
+        float nB = scene.NightRibbonBgr[idx] / 255f;
+        float nG = scene.NightRibbonBgr[idx + 1] / 255f;
+        float nR = scene.NightRibbonBgr[idx + 2] / 255f;
 
         float m = r.RibbonDayMix;
         float cr = Lerp(nR, dR, m);
@@ -566,8 +690,7 @@ public sealed class HorizonRenderer
 
         float shadowFactor = 1f - Smoothstep(0.06f, 0.52f, baseLum);
         float crush = r.RibbonShadowCrush * oledScale;
-        float exposure = r.RibbonExposure * (1f - shadowFactor * crush * 0.58f);
-        exposure += Smoothstep(0.45f, 0.88f, baseLum) * 0.09f * glowScale;
+        float exposure = r.RibbonExposure * (1f - shadowFactor * crush * 0.58f) + Smoothstep(0.45f, 0.88f, baseLum) * 0.09f * glowScale;
 
         cr *= exposure;
         cg *= exposure;
@@ -666,11 +789,13 @@ public sealed class HorizonRenderer
             _ => r
         };
 
-    private static float[] BoxBlur2D(float[] src, int w, int h, int radius)
+    private static void BoxBlur2DInto(float[] src, float[] tmp, float[] dst, int w, int h, int radius)
     {
-        if (radius <= 0) return (float[])src.Clone();
-        float[] tmp = new float[w * h];
-        float[] dst = new float[w * h];
+        if (radius <= 0)
+        {
+            Array.Copy(src, dst, w * h);
+            return;
+        }
         float invSpan = 1f / (2 * radius + 1);
 
         Parallel.For(0, h, y =>
@@ -699,8 +824,6 @@ public sealed class HorizonRenderer
                 dst[y * w + x] = sum * invSpan;
             }
         });
-
-        return dst;
     }
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;

@@ -131,49 +131,45 @@ public partial class EngineTests
     [Fact]
     public void RenderFrame_SyntheticScene_ProducesDistinctPresetOutputs()
     {
-        const int w = 64, h = 36, maxSky = 20;
-        byte[] day = new byte[w * h * 3];
-        byte[] night = new byte[w * h * 3];
+        const int w = 64, h = 36, maxSky = 20, minRibbonY = 12;
+        int ribbonRows = h - minRibbonY;
+        byte[] day = new byte[w * ribbonRows * 3];
+        byte[] night = new byte[w * ribbonRows * 3];
         float[] hy = new float[w];
-        float[] cloud = new float[w * maxSky];
-        float[] under = new float[w * maxSky];
-        float[] stars = new float[w * maxSky * 3];
+        byte[] cloud = new byte[w * maxSky];
+        byte[] under = new byte[w * maxSky];
 
         Array.Fill(hy, 14f);
-        for (int y = 0; y < h; y++)
+        for (int y = 0; y < maxSky; y++)
         {
             for (int x = 0; x < w; x++)
             {
-                int o = (y * w + x) * 3;
-                if (y < 14)
-                {
-                    day[o] = 220; day[o + 1] = 140; day[o + 2] = 40;
-                    night[o] = 35; night[o + 1] = 18; night[o + 2] = 10;
-                    cloud[y * w + x] = 0.2f;
-                    under[y * w + x] = 0.5f;
-                }
-                else
-                {
-                    day[o] = 110; day[o + 1] = 175; day[o + 2] = 30;
-                    night[o] = 75; night[o + 1] = 120; night[o + 2] = 12;
-                }
+                cloud[y * w + x] = 52;
+                under[y * w + x] = 128;
             }
         }
-        stars[(4 * w + 10) * 3 + 0] = 0.8f;
-        stars[(4 * w + 10) * 3 + 1] = 0.9f;
-        stars[(4 * w + 10) * 3 + 2] = 1.0f;
+        for (int ry = 0; ry < ribbonRows; ry++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                int o = (ry * w + x) * 3;
+                day[o] = 110; day[o + 1] = 175; day[o + 2] = 30;
+                night[o] = 75; night[o + 1] = 120; night[o + 2] = 12;
+            }
+        }
 
         var scene = new HorizonSceneData
         {
             Width = w,
             Height = h,
             MaxSkyY = maxSky,
-            DayBgr = day,
-            NightBgr = night,
+            MinRibbonY = minRibbonY,
+            DayRibbonBgr = day,
+            NightRibbonBgr = night,
             HorizonY = hy,
             CloudDensity = cloud,
             CloudUnderlit = under,
-            StarRgb = stars
+            Stars = [new StarPixel(10, 4, 200, 225, 255)]
         };
 
         var recipe = SolarPhaseCatalog.Get(SolarPhaseId.DeepNight);
@@ -184,6 +180,17 @@ public partial class EngineTests
         Assert.Equal(h, nat.Height);
         Assert.Equal(w * h * 3, nat.Bgr24.Length);
         Assert.False(nat.Bgr24.AsSpan().SequenceEqual(aurora.Bgr24));
+    }
+
+    [Fact]
+    public void FindDayEvents_CachedRepeat_ReturnsIdenticalValues()
+    {
+        var day = new DateTimeOffset(2026, 12, 31, 12, 0, 0, TimeSpan.FromHours(-5));
+        var first = SolarCalculator.FindDayEvents(day, 39.9524, -75.1636);
+        var second = SolarCalculator.FindDayEvents(day, 39.9524, -75.1636);
+        Assert.Equal(first, second);
+        Assert.NotNull(first.Sunrise);
+        Assert.NotNull(first.Sunset);
     }
 
     [Fact]

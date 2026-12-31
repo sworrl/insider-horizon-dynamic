@@ -1,6 +1,6 @@
 param(
-    [string]$Version = "1.3.0",
-    [string]$Notes = "Insider Horizon Dynamic v1.3.0: Removes WinForms and System.Drawing/GDI+ completely (pure WPF, WIC, and native Win32 Shell_NotifyIconW tray), converts P/Invokes to source-generated [LibraryImport], switches JSON to source-generated AppJsonContext, enables AnalysisLevel=latest-recommended with TreatWarningsAsErrors, evicts cached 5K scene buffers when idle, fixes StoreThemeInstaller pipe draining, adds expanded unit tests, and adds tag-triggered GitHub Actions provenance releases.",
+    [string]$Version = "1.3.1",
+    [string]$Notes = "Insider Horizon Dynamic v1.3.1: Compacts scene buffers (byte cloud masks, sparse star pixels, cropped ribbon arrays, pooled scratch buffers), defaults to native monitor resolution scaling, adds daily solar event caching, adapts idle timer cadence to 60s outside twilight, and compacts/trims process working set when idle in the tray.",
     [switch]$PublishGitHub
 )
 

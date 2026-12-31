@@ -50,7 +50,7 @@ public sealed class HorizonService : IDisposable
             DateTimeOffset.MinValue,
             false);
 
-        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
         _timer.Tick += (_, _) => AppLog.FireAndForget(TickAsync(), "HorizonService.Tick", msg => StatusMessage?.Invoke(msg));
 
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -114,18 +114,32 @@ public sealed class HorizonService : IDisposable
                        && Settings.ScheduleMode != ScheduleMode.ManualPhase
                        && IsInTwilightWindow(snap);
 
-        // Evict cached 5K buffers (~235 MB) when idling outside twilight crossfades.
-        if (!inTwilight && (now - _lastWallpaperWrite).TotalMinutes >= 2.0)
-            Renderer.ReleaseFullScene();
+        UpdateTimerCadence(inTwilight);
 
         double requiredSeconds = inTwilight
             ? Math.Clamp(Settings.TwilightCrossfadeSeconds, 10, 60)
             : Math.Clamp(Settings.UpdateIntervalMinutes, 1, 60) * 60.0;
 
         if ((now - _lastWallpaperWrite).TotalSeconds < requiredSeconds)
+        {
+            if (!inTwilight)
+            {
+                Renderer.ReleaseFullScene();
+                WindowsThemeSync.TrimProcessMemory();
+            }
             return;
+        }
 
         await ApplyLiveAsync(force: inTwilight, animateTransition: false, fastCrossfadeFormat: inTwilight);
+    }
+
+    private void UpdateTimerCadence(bool inTwilight)
+    {
+        var desired = inTwilight
+            ? TimeSpan.FromSeconds(Math.Clamp(Settings.TwilightCrossfadeSeconds, 10, 60))
+            : TimeSpan.FromSeconds(60);
+        if (_timer.Interval != desired)
+            _timer.Interval = desired;
     }
 
     public SolarPhaseRecipe ResolveRecipe(SolarSnapshot snap)
@@ -348,12 +362,7 @@ public sealed class HorizonService : IDisposable
             string adaptiveHex = recipe.SkyAccentHex;
             await Task.Run(() =>
             {
-                var (frame, extracted) = Renderer.RenderFrameWithAccent(recipe, Settings, preview: false);
-                adaptiveHex = extracted;
-                if (fastFormat)
-                    HorizonRenderer.SaveHighQualityJpeg(frame, wpPath, 97);
-                else
-                    HorizonRenderer.SavePng(frame, wpPath);
+                adaptiveHex = Renderer.RenderAndSave(recipe, Settings, wpPath, saveJpeg: fastFormat, jpegQuality: 97);
             }, ct);
 
             string accentHex = ResolveAccentHex(recipe, adaptiveHex);
@@ -375,6 +384,13 @@ public sealed class HorizonService : IDisposable
             _lastWallpaperWrite = DateTimeOffset.Now;
             _lastAppliedSignature = sig;
             _lastRenderedRecipe = recipe;
+
+            UpdateTimerCadence(inTwilight);
+            if (!inTwilight && !IsTransitionPlaying)
+            {
+                Renderer.ReleaseFullScene();
+                WindowsThemeSync.TrimProcessMemory();
+            }
 
             CurrentState = new ActiveHorizonState(
                 snap, recipe, accentHex, effectiveLight, inTwilight, _lastWallpaperWrite, isScrubbed);

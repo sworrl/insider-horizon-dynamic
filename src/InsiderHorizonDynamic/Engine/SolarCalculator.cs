@@ -259,9 +259,21 @@ public static class SolarCalculator
         return (stops[0].Phase, stops[0].Phase, 0f);
     }
 
+    private static readonly Lock DayEventsLock = new();
+    private static (DateOnly Date, TimeSpan Offset, double Lat, double Lon) _cachedEventsKey;
+    private static (DateTimeOffset? Sunrise, DateTimeOffset? SolarNoon, DateTimeOffset? Sunset, double MaxElev) _cachedEventsVal;
+    private static bool _hasCachedEvents;
+
     public static (DateTimeOffset? Sunrise, DateTimeOffset? SolarNoon, DateTimeOffset? Sunset, double MaxElev)
         FindDayEvents(DateTimeOffset localTime, double lat, double lon)
     {
+        var key = (DateOnly.FromDateTime(localTime.Date), localTime.Offset, Math.Round(lat, 4), Math.Round(lon, 4));
+        lock (DayEventsLock)
+        {
+            if (_hasCachedEvents && _cachedEventsKey == key)
+                return _cachedEventsVal;
+        }
+
         var dayStart = new DateTimeOffset(localTime.Date, localTime.Offset);
         DateTimeOffset? sunrise = null;
         DateTimeOffset? sunset = null;
@@ -269,7 +281,7 @@ public static class SolarCalculator
         double maxElev = -90.0;
         double prevElev = ComputeSunPosition(dayStart, lat, lon).ElevationDeg;
 
-        // 5-minute coarse scan + linear refinement (< 15s accuracy, takes < 0.2ms)
+        // 5-minute coarse scan + linear refinement (< 15s accuracy), cached once per day per location.
         for (int m = 5; m <= 1440; m += 5)
         {
             var t = dayStart.AddMinutes(m);
@@ -292,7 +304,14 @@ public static class SolarCalculator
             prevElev = e;
         }
 
-        return (sunrise, noon, sunset, maxElev);
+        var result = (sunrise, noon, sunset, maxElev);
+        lock (DayEventsLock)
+        {
+            _cachedEventsKey = key;
+            _cachedEventsVal = result;
+            _hasCachedEvents = true;
+        }
+        return result;
     }
 
     private static double ToJulianDay(DateTimeOffset utc)

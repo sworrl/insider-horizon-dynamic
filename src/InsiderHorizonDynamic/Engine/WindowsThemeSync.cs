@@ -348,6 +348,119 @@ public static partial class WindowsThemeSync
         _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, UIntPtr.Zero, "WindowsThemeElement", SMTO_ABORTIFHUNG, 1500, out _);
     }
 
+    [LibraryImport("kernel32.dll")]
+    private static partial IntPtr GetCurrentProcess();
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetProcessWorkingSetSizeEx(IntPtr hProcess, nint dwMinimumWorkingSetSize, nint dwMaximumWorkingSetSize, uint flags);
+
+    [LibraryImport("user32.dll")]
+    private static unsafe partial int EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, delegate* unmanaged<IntPtr, IntPtr, RECT*, IntPtr, int> lpfnEnum, IntPtr dwData);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool GetMonitorInfoW(IntPtr hMonitor, MONITORINFOEXW* lpmi);
+
+    [LibraryImport("user32.dll", EntryPoint = "EnumDisplaySettingsW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool EnumDisplaySettingsW(char* lpszDeviceName, int iModeNum, DEVMODEW* lpDevMode);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private unsafe struct MONITORINFOEXW
+    {
+        public uint cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+        public fixed char szDevice[32];
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private unsafe struct DEVMODEW
+    {
+        public fixed char dmDeviceName[32];
+        public ushort dmSpecVersion;
+        public ushort dmDriverVersion;
+        public ushort dmSize;
+        public ushort dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public uint dmDisplayOrientation;
+        public uint dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        public fixed char dmFormName[32];
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel;
+        public uint dmPelsWidth;
+        public uint dmPelsHeight;
+        public uint dmDisplayFlags;
+        public uint dmDisplayFrequency;
+        public uint dmICMMethod;
+        public uint dmICMIntent;
+        public uint dmMediaType;
+        public uint dmDitherType;
+        public uint dmReserved1;
+        public uint dmReserved2;
+        public uint dmPanningWidth;
+        public uint dmPanningHeight;
+    }
+
+    private static int _maxMonitorWidthScratch;
+
+    [UnmanagedCallersOnly]
+    private static unsafe int MonitorEnumCallback(IntPtr hMonitor, IntPtr hdcMonitor, RECT* lprcMonitor, IntPtr dwData)
+    {
+        MONITORINFOEXW mi = default;
+        mi.cbSize = (uint)sizeof(MONITORINFOEXW);
+        if (GetMonitorInfoW(hMonitor, &mi))
+        {
+            DEVMODEW dm = default;
+            dm.dmSize = (ushort)sizeof(DEVMODEW);
+            const int ENUM_CURRENT_SETTINGS = -1;
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmPelsWidth > 0)
+            {
+                if ((int)dm.dmPelsWidth > _maxMonitorWidthScratch)
+                    _maxMonitorWidthScratch = (int)dm.dmPelsWidth;
+            }
+        }
+        return 1;
+    }
+
+    /// <summary>
+    /// Returns the largest physical horizontal resolution across connected monitors (e.g. 3840, 2560, 1920).
+    /// </summary>
+    public static unsafe int GetMaxMonitorPhysicalWidth()
+    {
+        _maxMonitorWidthScratch = 0;
+        _ = EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, &MonitorEnumCallback, IntPtr.Zero);
+        return _maxMonitorWidthScratch > 0 ? Math.Clamp(_maxMonitorWidthScratch, 1280, 7680) : 3840;
+    }
+
+    /// <summary>
+    /// Aggressively compacts managed LOH and trims physical OS working set when idling in the tray.
+    /// </summary>
+    public static void TrimProcessMemory()
+    {
+        try
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            _ = SetProcessWorkingSetSizeEx(GetCurrentProcess(), -1, -1, 0);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or InvalidOperationException)
+        {
+            AppLog.Warn("Failed to trim process working set.", ex);
+        }
+    }
+
     public static bool IsAutostartEnabled()
     {
         using var rk = Registry.CurrentUser.OpenSubKey(RunKeyPath);

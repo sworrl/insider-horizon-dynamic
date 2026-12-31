@@ -27,6 +27,7 @@ public sealed class AppSettings
     public double HorizonGlow { get; set; } = 1.0;     // 0.4 .. 1.6
     public bool SmoothInterpolation { get; set; } = true;
     public int UpdateIntervalMinutes { get; set; } = 5;
+    public bool UseNativeDisplayResolution { get; set; } = true;
 
     // Apple-style Twilight / Dusk smooth crossfade engine
     public bool TwilightCrossfadeEnabled { get; set; } = true;

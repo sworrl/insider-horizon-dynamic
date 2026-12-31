@@ -84,6 +84,11 @@ public partial class MainWindow : Window
             StopPreviewPlayback();
             e.Cancel = true;
             Hide();
+            // Free preview bitmaps & caches while hidden in the tray
+            PreviewImageFront.Source = null;
+            PreviewImageBack.Source = null;
+            _service.Renderer.ReleasePreviewScene();
+            WindowsThemeSync.TrimProcessMemory();
             return;
         }
         StopPreviewPlayback();
