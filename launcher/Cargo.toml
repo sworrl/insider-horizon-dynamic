@@ -1,0 +1,20 @@
+[package]
+name = "insider-horizon-launcher"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Gantry suite launcher, Windows system tray daemon, and SHA-256 verified auto-updater for Insider Horizon Dynamic"
+
+[[bin]]
+name = "insider-horizon-launcher"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+gantry = { git = "https://github.com/sworrl/Gantry.git", tag = "v0.3.0" }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+codegen-units = 1

@@ -2,6 +2,8 @@ bin/
 obj/
 .vs/
 *.user
+dist/
+launcher/target/
 assets/source/*.jpg
 assets/source/*.png
 assets/verify/

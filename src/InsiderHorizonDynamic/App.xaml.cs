@@ -59,6 +59,13 @@ public partial class App : System.Windows.Application
     private void RunStartup(StartupEventArgs e)
     {
 
+        if (e.Args.Contains("--version", StringComparer.OrdinalIgnoreCase) || e.Args.Contains("-V"))
+        {
+            Console.WriteLine("1.0.0");
+            Shutdown(0);
+            return;
+        }
+
         if (e.Args.Contains("--render-verify", StringComparer.OrdinalIgnoreCase))
         {
             RunRenderVerify(e.Args);

@@ -47,12 +47,27 @@ Notice the native Windows 11 title bar updating live with the auto-extracted acc
 
 Midday peak thresholds scale dynamically against today's actual solar noon altitude (`clamp(noonElev * 0.72, 10°, 22°)`), so northern winter days still reach full Daylight cleanly at solar noon.
 
-## Quick Start and Install
+## Gantry Launcher and Auto-Updater
+
+Includes a native Rust **Gantry Launcher** (`insider-horizon-launcher.exe`, built on [sworrl/Gantry](https://github.com/sworrl/Gantry) `v0.3.0`) that tracks `https://github.com/sworrl/insider-horizon-dynamic/releases/latest/download/releases.json`, verifies SHA-256 checksums before swapping binaries in place, keeps `.bak` backups, and provides one-click cards for the Control Panel, background Solar Tray daemon, Windows `.theme` pack exporter, and update settings.
+
+![Gantry Launcher for Insider Horizon Dynamic](docs/screenshots/gantry-launcher.png)
+
+## One-Line Install (via Gantry)
+
+Installs both `insider-horizon-launcher.exe` and single-file `InsiderHorizonDynamic.exe` into `%LOCALAPPDATA%\Programs\insider-horizon-dynamic` with SHA-256 verification against the latest [GitHub Release](https://github.com/sworrl/insider-horizon-dynamic/releases/latest):
+
+```powershell
+$env:GANTRY_REPO="sworrl/insider-horizon-dynamic"; irm https://raw.githubusercontent.com/sworrl/Gantry/main/scripts/install.ps1 | iex
+```
+
+## Quick Start and Build from Source
 
 ### Prerequisites
 
 - Windows 11 (x64)
 - .NET 8 Desktop Runtime (`Microsoft.WindowsDesktop.App 8.0`)
+- Rust stable toolchain (`1.80+`, only needed when building `launcher/` from source)
 - Official free Microsoft Store themes installed locally:
   - `Windows Insider Horizon Theme, daylight`
   - `Windows Insider Horizon Theme, nighttime`
@@ -67,7 +82,7 @@ cd insider-horizon-dynamic
 .\scripts\install.ps1 -ExportThemes
 ```
 
-`scripts\install.ps1` publishes a Release build to `%LOCALAPPDATA%\InsiderHorizonDynamic\app\`, adds a Start Menu shortcut (`Insider Horizon Dynamic`), registers `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\InsiderHorizonDynamic` with `--tray`, exports standalone enhanced Windows `.theme` files, and launches the app.
+`scripts\install.ps1` builds single-file `InsiderHorizonDynamic.exe` and `insider-horizon-launcher.exe` into `%LOCALAPPDATA%\Programs\insider-horizon-dynamic\`, creates Start Menu shortcuts for both the app and Gantry Launcher, registers `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\InsiderHorizonDynamic` with `--tray`, exports standalone enhanced Windows `.theme` files, and launches the app.
 
 Installer switches:
 
@@ -76,6 +91,17 @@ Installer switches:
 | `-ExportThemes` | Also renders and exports standalone 5K Daylight, Sunset, and Nighttime `.theme` files into `%LOCALAPPDATA%\Microsoft\Windows\Themes\InsiderHorizonEnhanced\` |
 | `-NoAutostart` | Skips writing the `HKCU\...\Run` startup entry |
 | `-NoLaunch` | Builds and installs without launching immediately |
+| `-SkipLauncher` | Builds and installs only `InsiderHorizonDynamic.exe` without compiling the Rust Gantry launcher |
+
+### Packaging and Publishing a Gantry Release
+
+```powershell
+# Builds dist/InsiderHorizonDynamic.exe, dist/insider-horizon-launcher.exe, zip, SHA256SUMS.txt, and releases.json
+.\scripts\publish-release.ps1 -Version "1.0.0"
+
+# Same, plus uploads all release assets to GitHub Releases
+.\scripts\publish-release.ps1 -Version "1.0.0" -PublishGitHub
+```
 
 ## System Architecture
 
@@ -100,9 +126,10 @@ flowchart TD
         B["Original Theme Backup & One-Click Restore"]
     end
 
-    subgraph UI["Desktop Interface"]
+    subgraph UI["Desktop Interface & Gantry Updater"]
         T["TrayController (Dynamic Live Sky/Ribbon Icon + Quick Menu)"]
         P["MainWindow (WPF Dual-Layer Crossfade Stage + 24h Scrubber + Dusk Player)"]
+        U["insider-horizon-launcher.exe (Gantry v0.3.0 Suite Launcher + SHA-256 Updater)"]
     end
 
     L --> S
@@ -116,6 +143,8 @@ flowchart TD
     R --> B
     H <--> T
     H <--> P
+    U -->|"releases.json + SHA-256"| P
+    U -->|"releases.json + SHA-256"| T
 ```
 
 ## How the 5K Pixel-Exact Pipeline Works
@@ -193,9 +222,14 @@ assets/
   icon-256.png                            # README / badge icon
 docs/
   media/                                  # Animated Dusk GIF, 10-phase grid, preset comparisons
-  screenshots/                            # Live Windows 11 Control Panel screenshots
+  screenshots/                            # Live Control Panel and Gantry Launcher screenshots
+launcher/
+  Cargo.toml                              # Rust crate embedding sworrl/Gantry v0.3.0
+  build.rs                                # Embeds assets/app.ico and VERSIONINFO resources
+  src/main.rs                             # SuiteConfig, 4 launcher cards, install-dir & feed sync
 scripts/
-  install.ps1                             # Build, publish, shortcut, autostart, and theme export script
+  install.ps1                             # Local build, install, shortcuts, autostart, and theme export
+  publish-release.ps1                     # Single-file + Gantry build, SHA256SUMS, releases.json, gh release
 src/InsiderHorizonDynamic/
   App.xaml / App.xaml.cs                  # Single-instance mutex, IPC show-window, CLI entrypoints
   Models/
