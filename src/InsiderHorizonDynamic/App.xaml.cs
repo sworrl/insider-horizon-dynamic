@@ -66,6 +66,13 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        if (e.Args.Contains("--render-docs", StringComparer.OrdinalIgnoreCase))
+        {
+            RunRenderDocs(e.Args);
+            Shutdown(0);
+            return;
+        }
+
         if (e.Args.Contains("--export-themes", StringComparer.OrdinalIgnoreCase))
         {
             var settings = AppSettings.Load();
@@ -191,5 +198,118 @@ public partial class App : System.Windows.Application
             log.Add($"{recipe.Key}: {bmp.Width}x{bmp.Height} rendered in {t0.ElapsedMilliseconds} ms");
         }
         File.WriteAllLines(Path.Combine(outDir, "timing.log"), log);
+    }
+
+    private static void RunRenderDocs(string[] args)
+    {
+        string docsMedia = Path.Combine(Environment.CurrentDirectory, "docs", "media");
+        string framesDir = Path.Combine(Environment.CurrentDirectory, "assets", "verify", "dusk_frames");
+        Directory.CreateDirectory(docsMedia);
+        Directory.CreateDirectory(framesDir);
+
+        var renderer = new HorizonRenderer();
+        var vivid = new AppSettings { GradingPreset = GradingPreset.VividOled, Latitude = 39.9524, Longitude = -75.1636 };
+
+        // 1. 10-phase Vivid OLED contact sheet
+        renderer.RenderContactSheet(vivid, Path.Combine(docsMedia, "solar-phases-vivid-oled.jpg"), tileW: 600, tileH: 338);
+
+        // 2. 3-preset comparison strip (Balanced Natural vs Vivid OLED vs Electric Aurora on Deep Night & Sunset)
+        RenderPresetComparison(renderer, Path.Combine(docsMedia, "presets-comparison.jpg"));
+
+        // 3. Render 36 smooth Dusk Crossfade frames (Golden Hour -> Sunset -> Twilight -> Blue Hour -> Deep Night)
+        var baseDate = new DateTimeOffset(2026, 12, 31, 12, 0, 0, TimeSpan.FromHours(-5));
+        var (_, _, sunset, _) = SolarCalculator.FindDayEvents(baseDate, vivid.Latitude, vivid.Longitude);
+        var anchor = sunset ?? new DateTimeOffset(2026, 12, 31, 16, 45, 0, TimeSpan.FromHours(-5));
+        var startT = anchor.AddMinutes(-72);
+        var endT = anchor.AddMinutes(78);
+
+        const int total = 36;
+        for (int i = 0; i < total; i++)
+        {
+            double frac = i / (double)(total - 1);
+            var simT = startT.AddMinutes((endT - startT).TotalMinutes * frac);
+            var snap = SolarCalculator.Evaluate(simT, vivid);
+            var recipe = snap.PrimaryPhase == snap.SecondaryPhase
+                ? SolarPhaseCatalog.Get(snap.PrimaryPhase)
+                : SolarPhaseCatalog.Interpolate(SolarPhaseCatalog.Get(snap.PrimaryPhase), SolarPhaseCatalog.Get(snap.SecondaryPhase), snap.BlendFactor);
+
+            var (bmp, autoHex) = renderer.RenderBitmapWithAccent(recipe, vivid, preview: true);
+            using (bmp)
+            {
+                // Scale cleanly to 800x450 with subtle HUD strip showing live time, sun elevation, phase, and auto-extracted Windows accent
+                using var frame = new System.Drawing.Bitmap(800, 488, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                using var g = System.Drawing.Graphics.FromImage(frame);
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+                g.Clear(System.Drawing.Color.FromArgb(12, 16, 23));
+                g.DrawImage(bmp, 0, 0, 800, 450);
+
+                // Bottom sleek HUD bar with live auto-accent color swatch and progress bar
+                var accentCol = System.Drawing.ColorTranslator.FromHtml(autoHex);
+                using var accentBrush = new System.Drawing.SolidBrush(accentCol);
+                using var barBg = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(26, 34, 48));
+                g.FillRectangle(barBg, 0, 450, 800, 4);
+                g.FillRectangle(accentBrush, 0, 450, (int)(800 * frac), 4);
+
+                g.FillRectangle(accentBrush, 14, 462, 16, 16);
+                using var fontBold = new System.Drawing.Font("Segoe UI Semibold", 13f, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Pixel);
+                using var fontSub = new System.Drawing.Font("Segoe UI", 12f, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Pixel);
+                using var whiteBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(236, 242, 248));
+                using var mutedBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(150, 168, 190));
+
+                g.DrawString($"{recipe.DisplayName}", fontBold, whiteBrush, 38, 461);
+                g.DrawString($"Windows Auto-Accent {autoHex}", fontSub, mutedBrush, 165, 462);
+                string rightText = $"{simT:HH:mm}  |  Sun {snap.ElevationDeg:+0.0;-0.0}°";
+                var sz = g.MeasureString(rightText, fontBold);
+                g.DrawString(rightText, fontBold, whiteBrush, 786 - sz.Width, 461);
+
+                frame.Save(Path.Combine(framesDir, $"frame_{i:D3}.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+    }
+
+    private static void RenderPresetComparison(HorizonRenderer renderer, string outPath)
+    {
+        var presets = new[]
+        {
+            (GradingPreset.BalancedNatural, "Balanced Natural"),
+            (GradingPreset.VividOled, "Vivid OLED (Default)"),
+            (GradingPreset.ElectricAurora, "Electric Aurora")
+        };
+        var phases = new[] { SolarPhaseId.DeepNight, SolarPhaseId.Sunset };
+
+        int tileW = 460, tileH = 259, pad = 14, labelH = 28;
+        int totalW = presets.Length * tileW + (presets.Length + 1) * pad;
+        int totalH = phases.Length * (tileH + labelH) + (phases.Length + 1) * pad;
+
+        using var sheet = new System.Drawing.Bitmap(totalW, totalH, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+        using var g = System.Drawing.Graphics.FromImage(sheet);
+        g.Clear(System.Drawing.Color.FromArgb(11, 14, 21));
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        using var font = new System.Drawing.Font("Segoe UI Semibold", 13f, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Pixel);
+        using var textBrush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(234, 240, 248));
+
+        for (int r = 0; r < phases.Length; r++)
+        {
+            var recipe = SolarPhaseCatalog.Get(phases[r]);
+            for (int c = 0; c < presets.Length; c++)
+            {
+                var st = new AppSettings { GradingPreset = presets[c].Item1 };
+                var (bmp, hex) = renderer.RenderBitmapWithAccent(recipe, st, preview: true);
+                using (bmp)
+                {
+                    int x = pad + c * (tileW + pad);
+                    int y = pad + r * (tileH + labelH + pad);
+                    g.DrawImage(bmp, x, y, tileW, tileH);
+                    using var sw = new System.Drawing.SolidBrush(System.Drawing.ColorTranslator.FromHtml(hex));
+                    g.FillRectangle(sw, x + 2, y + tileH + 6, 14, 14);
+                    g.DrawString($"{presets[c].Item2} - {recipe.DisplayName} ({hex})", font, textBrush, x + 22, y + tileH + 5);
+                }
+            }
+        }
+        HorizonRenderer.SaveHighQualityJpeg(sheet, outPath, 94L);
     }
 }
