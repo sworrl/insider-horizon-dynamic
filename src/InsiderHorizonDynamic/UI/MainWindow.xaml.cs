@@ -886,8 +886,8 @@ public partial class MainWindow : Window
     {
         bool ok = WindowsThemeSync.RestoreOriginalBackup();
         StatusFooter.Text = ok
-            ? "Restored original Windows wallpaper, accent, and Light/Dark settings from backup"
-            : "No original backup file found yet";
+            ? "Restored owned Windows wallpaper, accent, and Light/Dark values from the change journal"
+            : "No original theme backup or registry journal found yet";
     }
 
     private static void SelectComboByTag(ComboBox cb, string tag)

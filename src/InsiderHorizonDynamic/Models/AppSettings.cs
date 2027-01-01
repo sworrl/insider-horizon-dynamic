@@ -51,6 +51,7 @@ public sealed class AppSettings
     public static string CacheDir => Path.Combine(DataDir, "cache");
     public static string ActiveWallpaperPath => Path.Combine(DataDir, "active_horizon.png");
     public static string BackupPath => Path.Combine(DataDir, "original_windows_theme_backup.json");
+    public static string JournalPath => Path.Combine(DataDir, "registry_change_journal.json");
 
     public static AppSettings Load() => LoadFrom(SettingsPath);
 
@@ -102,11 +103,53 @@ public sealed class OriginalWindowsThemeBackup
     public uint? AccentColorMenu { get; set; }
     public uint? StartColorMenu { get; set; }
     public string? AccentPaletteBase64 { get; set; }
+    public string? Hilight { get; set; }
+    public string? HotTrackingColor { get; set; }
+    public int? AutoColorization { get; set; }
+    public string? WallpaperStyle { get; set; }
+    public string? TileWallpaper { get; set; }
+}
+
+public enum RegistryEntryKind
+{
+    DWord,
+    Text,
+    Binary
+}
+
+public sealed class RegistryJournalEntry
+{
+    public string SubKey { get; set; } = "";
+    public string ValueName { get; set; } = "";
+    public RegistryEntryKind Kind { get; set; }
+    public bool ExistedBefore { get; set; }
+    public string? PreviousValue { get; set; }
+    public string? LastWrittenValue { get; set; }
+    public bool OwnedByApp { get; set; }
+    public DateTimeOffset UpdatedAtUtc { get; set; }
+}
+
+public sealed class RegistryChangeJournal
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string? OriginalWallpaperPath { get; set; }
+    public string? LastWrittenWallpaperPath { get; set; }
+    public bool WallpaperOwnedByApp { get; set; }
+    public Dictionary<string, RegistryJournalEntry> Entries { get; init; } = [];
+
+    public string ToJson() =>
+        JsonSerializer.Serialize(this, AppJsonContext.Default.RegistryChangeJournal);
+
+    public static RegistryChangeJournal? FromJson(string json) =>
+        JsonSerializer.Deserialize(json, AppJsonContext.Default.RegistryChangeJournal);
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(OriginalWindowsThemeBackup))]
+[JsonSerializable(typeof(RegistryChangeJournal))]
+[JsonSerializable(typeof(RegistryJournalEntry))]
+[JsonSerializable(typeof(Dictionary<string, RegistryJournalEntry>))]
 internal sealed partial class AppJsonContext : JsonSerializerContext
 {
 }

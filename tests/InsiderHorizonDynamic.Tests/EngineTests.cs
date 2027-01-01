@@ -251,6 +251,145 @@ public partial class EngineTests
         }
     }
 
+    [Fact]
+    public void RegistryJournal_RestoresExistingAndDeletesOriginallyMissingValues()
+    {
+        var backend = new FakeRegistryBackend();
+        backend.Seed(@"Software\Microsoft\Windows\DWM", "AccentColor", RegistryEntryKind.DWord, "-16746284");
+        backend.Seed(@"Control Panel\Colors", "Hilight", RegistryEntryKind.Text, "0 120 212");
+        backend.Seed(@"Control Panel\Colors", "HotTrackingColor", RegistryEntryKind.Text, "0 102 204");
+
+        var journal = new RegistryChangeJournal();
+        Assert.True(WindowsThemeSync.WriteTrackedRegistryValue(journal, backend, @"Software\Microsoft\Windows\DWM", "AccentColor", RegistryEntryKind.DWord, "-111111"));
+        Assert.True(WindowsThemeSync.WriteTrackedRegistryValue(journal, backend, @"Control Panel\Colors", "Hilight", RegistryEntryKind.Text, "221 97 14"));
+        Assert.True(WindowsThemeSync.WriteTrackedRegistryValue(journal, backend, @"Control Panel\Colors", "HotTrackingColor", RegistryEntryKind.Text, "221 97 14"));
+        // Originally missing values on a clean Windows profile.
+        Assert.True(WindowsThemeSync.WriteTrackedRegistryValue(journal, backend, @"Software\Microsoft\Windows\DWM", "ColorizationAfterglow", RegistryEntryKind.DWord, "-222222"));
+        Assert.True(WindowsThemeSync.WriteTrackedRegistryValue(journal, backend, @"Control Panel\Desktop", "AutoColorization", RegistryEntryKind.DWord, "0"));
+
+        int restored = WindowsThemeSync.RestoreJournalValues(journal, backend);
+        Assert.Equal(5, restored);
+        Assert.Equal("-16746284", backend.ReadCanonicalValue(@"Software\Microsoft\Windows\DWM", "AccentColor", RegistryEntryKind.DWord));
+        Assert.Equal("0 120 212", backend.ReadCanonicalValue(@"Control Panel\Colors", "Hilight", RegistryEntryKind.Text));
+        Assert.Equal("0 102 204", backend.ReadCanonicalValue(@"Control Panel\Colors", "HotTrackingColor", RegistryEntryKind.Text));
+        Assert.Null(backend.ReadCanonicalValue(@"Software\Microsoft\Windows\DWM", "ColorizationAfterglow", RegistryEntryKind.DWord));
+        Assert.Null(backend.ReadCanonicalValue(@"Control Panel\Desktop", "AutoColorization", RegistryEntryKind.DWord));
+        Assert.Equal(2, backend.DeleteCalls);
+    }
+
+    [Fact]
+    public void RegistryJournal_SkipsValuesModifiedExternallyAfterAppWrite()
+    {
+        var backend = new FakeRegistryBackend();
+        backend.Seed(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", RegistryEntryKind.DWord, "1");
+        backend.Seed(@"Software\Microsoft\Windows\DWM", "ColorPrevalence", RegistryEntryKind.DWord, "0");
+
+        var journal = new RegistryChangeJournal();
+        WindowsThemeSync.WriteTrackedRegistryValue(journal, backend, @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", RegistryEntryKind.DWord, "0");
+        WindowsThemeSync.WriteTrackedRegistryValue(journal, backend, @"Software\Microsoft\Windows\DWM", "ColorPrevalence", RegistryEntryKind.DWord, "1");
+
+        // User or Auto Dark Mode changes AppsUseLightTheme externally.
+        backend.Seed(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", RegistryEntryKind.DWord, "1");
+        backend.ResetWriteCount();
+
+        int restored = WindowsThemeSync.RestoreJournalValues(journal, backend);
+        Assert.Equal(1, restored);
+        Assert.Equal("1", backend.ReadCanonicalValue(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", RegistryEntryKind.DWord));
+        Assert.Equal("0", backend.ReadCanonicalValue(@"Software\Microsoft\Windows\DWM", "ColorPrevalence", RegistryEntryKind.DWord));
+        Assert.Equal(1, backend.WriteCalls);
+        Assert.False(journal.Entries[WindowsThemeSync.MakeJournalKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme")].OwnedByApp);
+    }
+
+    [Fact]
+    public void RegistryJournal_UntouchedKeysAreNeverRestored()
+    {
+        var backend = new FakeRegistryBackend();
+        backend.Seed(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", RegistryEntryKind.DWord, "1");
+
+        var journal = new RegistryChangeJournal();
+        backend.ResetWriteCount();
+
+        int restored = WindowsThemeSync.RestoreJournalValues(journal, backend);
+        Assert.Equal(0, restored);
+        Assert.Equal(0, backend.WriteCalls);
+        Assert.Equal(0, backend.DeleteCalls);
+        Assert.Equal("1", backend.ReadCanonicalValue(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", RegistryEntryKind.DWord));
+    }
+
+    [Fact]
+    public void RegistryJournal_JsonRoundTrip_PreservesEntriesAndOwnership()
+    {
+        var journal = new RegistryChangeJournal
+        {
+            OriginalWallpaperPath = @"C:\Wallpapers\original.jpg",
+            LastWrittenWallpaperPath = @"C:\AppData\active_horizon_a.png",
+            WallpaperOwnedByApp = true
+        };
+        string key = WindowsThemeSync.MakeJournalKey(@"Software\Microsoft\Windows\DWM", "AccentColor");
+        journal.Entries[key] = new RegistryJournalEntry
+        {
+            SubKey = @"Software\Microsoft\Windows\DWM",
+            ValueName = "AccentColor",
+            Kind = RegistryEntryKind.DWord,
+            ExistedBefore = true,
+            PreviousValue = "-16746284",
+            LastWrittenValue = "-111111",
+            OwnedByApp = true,
+            UpdatedAtUtc = new DateTimeOffset(2027, 1, 1, 6, 0, 0, TimeSpan.Zero)
+        };
+
+        string json = journal.ToJson();
+        var loaded = RegistryChangeJournal.FromJson(json);
+        Assert.NotNull(loaded);
+        Assert.Equal(1, loaded.SchemaVersion);
+        Assert.True(loaded.WallpaperOwnedByApp);
+        Assert.Equal(journal.OriginalWallpaperPath, loaded.OriginalWallpaperPath);
+        Assert.True(loaded.Entries.TryGetValue(key, out var entry));
+        Assert.True(entry.ExistedBefore);
+        Assert.True(entry.OwnedByApp);
+        Assert.Equal("-16746284", entry.PreviousValue);
+        Assert.Equal("-111111", entry.LastWrittenValue);
+    }
+
+    private sealed class FakeRegistryBackend : IRegistryBackend
+    {
+        private readonly Dictionary<string, string> _store = new(StringComparer.OrdinalIgnoreCase);
+
+        public int WriteCalls { get; private set; }
+        public int DeleteCalls { get; private set; }
+
+        public void Seed(string subKey, string valueName, RegistryEntryKind kind, string value)
+        {
+            _ = kind;
+            _store[WindowsThemeSync.MakeJournalKey(subKey, valueName)] = value;
+        }
+
+        public void ResetWriteCount()
+        {
+            WriteCalls = 0;
+            DeleteCalls = 0;
+        }
+
+        public string? ReadCanonicalValue(string subKey, string valueName, RegistryEntryKind kind)
+        {
+            _ = kind;
+            return _store.TryGetValue(WindowsThemeSync.MakeJournalKey(subKey, valueName), out var v) ? v : null;
+        }
+
+        public void WriteCanonicalValue(string subKey, string valueName, RegistryEntryKind kind, string canonicalValue)
+        {
+            _ = kind;
+            WriteCalls++;
+            _store[WindowsThemeSync.MakeJournalKey(subKey, valueName)] = canonicalValue;
+        }
+
+        public void DeleteValue(string subKey, string valueName)
+        {
+            DeleteCalls++;
+            _store.Remove(WindowsThemeSync.MakeJournalKey(subKey, valueName));
+        }
+    }
+
     private static RenderedFrame CreateSolidFrame(int w, int h, Rgb24 color)
     {
         byte[] buf = new byte[w * h * 3];

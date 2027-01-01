@@ -1,6 +1,6 @@
 param(
-    [string]$Version = "1.4.0",
-    [string]$Notes = "Insider Horizon Dynamic v1.4.0: Adopts Gantry's frameless obsidian custom window UI and native Windows 11 WinRT toast notification stack (zero CsWinRT bloat, ToastGeneric XML, AUMID registry, interactive action callbacks, and Win32 tray balloon fallback).",
+    [string]$Version = "1.4.1",
+    [string]$Notes = "Insider Horizon Dynamic v1.4.1: Adds an atomic per-key registry change journal (registry_change_journal.json) tracking ExistedBefore, PreviousValue, LastWrittenValue, and ownership across every modified HKCU value including Control Panel\Colors and AutoColorization, deletes originally absent keys cleanly on restore, migrates legacy backups, and skips overwriting values changed outside the app.",
     [switch]$PublishGitHub
 )
 

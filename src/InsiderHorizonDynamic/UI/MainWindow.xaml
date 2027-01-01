@@ -309,7 +309,7 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock Text="INSIDER HORIZON DYNAMIC" FontSize="15" FontWeight="Bold" Foreground="{StaticResource TextPrimary}"/>
                                 <Border Background="{StaticResource BgSurface}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="HeaderVersionText" Text="v1.4.0" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}"/>
+                                    <TextBlock x:Name="HeaderVersionText" Text="v1.4.1" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource TextMuted}"/>
                                 </Border>
                             </StackPanel>
                             <TextBlock Text="SOLAR WALLPAPER ENGINE &amp; WINDOWS 11 AUTO-ACCENT" FontSize="10" Foreground="{StaticResource TextDim}" Margin="0,1,0,0"/>
